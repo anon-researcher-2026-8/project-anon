@@ -1,0 +1,16 @@
+# Build outputs
+build/
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.out
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE
+.vs/
+.vscode/
