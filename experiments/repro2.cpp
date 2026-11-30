@@ -1,6 +1,6 @@
 // RemoteStore (HTTP) diagnostic: clear, put f0, get f0, repeat; print errors.
 #include "../src/crypto.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 #include "remote_store.h"
 
 #include <iostream>
@@ -9,13 +9,13 @@
 
 int main() {
     std::cout << std::unitbuf;
-    olivefs::experiment::RemoteStore store(9, "127.0.0.1", 8099);
+    vault::experiment::RemoteStore store(9, "127.0.0.1", 8099);
     store.clear();
 
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(store, key);
+    vault::Key key = vault::randomKey();
+    vault::Client client(store, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     for (std::size_t i = 0; i < 16; ++i)
         payload[i] = static_cast<unsigned char>(i);
 

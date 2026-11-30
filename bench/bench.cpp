@@ -1,4 +1,4 @@
-// OliveFS -- benchmark.
+// Vault -- benchmark.
 //
 // Reports the four quantities the paper's evaluation rests on:
 //
@@ -15,7 +15,7 @@
 // asymptotic.
 
 #include "../src/crypto.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 
 #include <chrono>
 #include <iomanip>
@@ -32,8 +32,8 @@ double msSince(Clock::time_point t0) {
 
 void reportBandwidth() {
     std::cout << "1. Bandwidth per operation\n";
-    std::cout << "   (measured on the prototype; Z = " << olivefs::kSlotsPerBucket
-              << ", block = " << olivefs::kBlockSize << " B)\n\n";
+    std::cout << "   (measured on the prototype; Z = " << vault::kSlotsPerBucket
+              << ", block = " << vault::kBlockSize << " B)\n\n";
     std::cout << "   " << std::left << std::setw(8) << "levels" << std::setw(12)
               << "leaves" << std::setw(16) << "bytes/access" << std::setw(16)
               << "model 2*Z*L*b" << std::setw(12) << "round trips"
@@ -43,11 +43,11 @@ void reportBandwidth() {
     // The tree is held in memory, so these stay small: a tree of L levels has
     // 2^L - 1 buckets of Z slots each.
     for (std::size_t levels : {std::size_t{9}, std::size_t{11}, std::size_t{13}}) {
-        olivefs::OramTree tree(levels);
-        olivefs::Key key = olivefs::randomKey();
-        olivefs::Client client(tree, key);
+        vault::OramTree tree(levels);
+        vault::Key key = vault::randomKey();
+        vault::Client client(tree, key);
 
-        olivefs::Bytes payload(olivefs::kBlockSize, 0);
+        vault::Bytes payload(vault::kBlockSize, 0);
         for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i), payload);
 
         tree.resetCounters();
@@ -55,8 +55,8 @@ void reportBandwidth() {
         for (int i = 0; i < kOps; ++i) client.get("f" + std::to_string(i % 20));
 
         double per_access = double(tree.bytesRead() + tree.bytesWritten()) / kOps;
-        double model = 2.0 * olivefs::kSlotsPerBucket * double(levels) *
-                       olivefs::kBlockSize;
+        double model = 2.0 * vault::kSlotsPerBucket * double(levels) *
+                       vault::kBlockSize;
         double rounds = double(tree.roundTrips()) / kOps;
 
         std::cout << "   " << std::left << std::setw(8) << levels
@@ -72,11 +72,11 @@ void reportBandwidth() {
 
 void reportRoundTrips() {
     std::cout << "2. Round trips per command\n\n";
-    olivefs::OramTree tree(11);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(11);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     client.put("a", payload);
     client.mkdir("d");
 
@@ -117,11 +117,11 @@ void reportStash() {
     std::cout << "   " << std::string(52, '-') << "\n";
 
     for (std::size_t levels : {std::size_t{11}, std::size_t{13}}) {
-        olivefs::OramTree tree(levels);
-        olivefs::Key key = olivefs::randomKey();
-        olivefs::Client client(tree, key);
+        vault::OramTree tree(levels);
+        vault::Key key = vault::randomKey();
+        vault::Client client(tree, key);
 
-        olivefs::Bytes payload(olivefs::kBlockSize, 0);
+        vault::Bytes payload(vault::kBlockSize, 0);
         const int kFiles = 40;
         for (int i = 0; i < kFiles; ++i) client.put("f" + std::to_string(i), payload);
 
@@ -134,7 +134,7 @@ void reportStash() {
                   << kOps << std::setw(10) << client.maxStashSeen()
                   << std::setw(12) << std::fixed << std::setprecision(3)
                   << client.meanStash() << std::setw(12)
-                  << olivefs::kStashCapacity << "\n";
+                  << vault::kStashCapacity << "\n";
     }
     std::cout << "\n   Occupancy is far inside the O(lambda) bound; it is\n"
               << "   independent of block size because every operation moves\n"
@@ -143,11 +143,11 @@ void reportStash() {
 
 void reportLocalTime() {
     std::cout << "4. Local (CPU-side) time per command\n\n";
-    olivefs::OramTree tree(9);  // N = 2^8, the paper's prototype scale
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);  // N = 2^8, the paper's prototype scale
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i), payload);
     client.mkdir("d1");
     client.mkdir("d2");
@@ -176,23 +176,23 @@ void reportLocalTime() {
 void reportExtrapolation() {
     std::cout << "5. Extrapolation to the deployment setting\n\n";
     // The paper's setting: 1 TB of 1 KB blocks, i.e. N = 2^30 and L = 31.
-    const double Z = olivefs::kSlotsPerBucket;
-    const double b = olivefs::kBlockSize;
+    const double Z = vault::kSlotsPerBucket;
+    const double b = vault::kBlockSize;
 
     // Recursive Path ORAM stores the position map in successively smaller
     // ORAMs (Section 6.2.1): at N = 2^30 with 1 KB blocks the four trees have
     // heights L0 = 31, L1 = 23, L2 = 15 and L3 = 6. A logical access reads one
     // path in each of them.
     const double L0 = 31, L1 = 23, L2 = 15, L3 = 6;
-    const double olive = 2 * Z * L0 * b;
+    const double vault = 2 * Z * L0 * b;
     const double path_access = 2 * Z * (L0 + L1 + L2 + L3) * b;
     // A put or get touches two blocks (the file and the root-directory entry).
-    // OliveFS caches the root, so it performs one Access; recursive Path ORAM
+    // Vault caches the root, so it performs one Access; recursive Path ORAM
     // does not, so it performs two.
     const double path_operation = 2 * path_access;
 
-    std::cout << "   " << std::left << std::setw(30) << "OliveFS, per operation"
-              << std::fixed << std::setprecision(0) << olive / 1024
+    std::cout << "   " << std::left << std::setw(30) << "Vault, per operation"
+              << std::fixed << std::setprecision(0) << vault / 1024
               << " KB   (1 tree, L0 = 31)\n";
     std::cout << "   " << std::left << std::setw(30)
               << "Path ORAM, per Access" << path_access / 1024
@@ -203,16 +203,16 @@ void reportExtrapolation() {
               << " KB   (2 Accesses)\n";
 
     std::cout << "\n   Saving per Access    : " << std::fixed
-              << std::setprecision(1) << 100.0 * (path_access - olive) / path_access
+              << std::setprecision(1) << 100.0 * (path_access - vault) / path_access
               << "%  -- attributable to dropping the position map alone\n";
     std::cout << "   Saving per operation : "
-              << 100.0 * (path_operation - olive) / path_operation
+              << 100.0 * (path_operation - vault) / path_operation
               << "%  -- the figure quoted in the paper\n";
     std::cout << "\n   The gap between the two is the root-directory cache:\n"
               << "   recursive Path ORAM could cache that one block as well,\n"
               << "   in which case the like-for-like saving is 58.7%. Section\n"
               << "   6.2.1 reports both and states which part is specific to\n"
-              << "   OliveFS.\n\n";
+              << "   Vault.\n\n";
 }
 
 }  // namespace
@@ -220,7 +220,7 @@ void reportExtrapolation() {
 int main() {
     // Unbuffered, so that an allocation failure still shows how far it got.
     std::cout << std::unitbuf;
-    std::cout << "\nOliveFS benchmark\n";
+    std::cout << "\nVault benchmark\n";
     std::cout << "=================\n\n";
     reportBandwidth();
     reportRoundTrips();

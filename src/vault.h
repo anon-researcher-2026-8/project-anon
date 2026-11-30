@@ -1,4 +1,4 @@
-// OliveFS -- the client: deterministic leaf computation, the single-round-trip
+// Vault -- the client: deterministic leaf computation, the single-round-trip
 // access of Algorithm 1, and the six oblivious commands of Section 4.4.
 //
 // The client holds (Section 3.3): a stash, the permanently cached root
@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-namespace olivefs {
+namespace vault {
 
 class Client {
 public:
@@ -133,4 +133,4 @@ std::string decodeName(std::uint32_t name_field);
 std::vector<DirEntry> decodeDirectory(const Block& dir);
 void encodeDirectory(Block& dir, const std::vector<DirEntry>& entries);
 
-}  // namespace olivefs
+}  // namespace vault

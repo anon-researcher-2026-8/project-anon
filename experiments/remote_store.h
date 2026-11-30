@@ -1,4 +1,4 @@
-// OliveFS -- networked storage backend for the end-to-end experiment.
+// Vault -- networked storage backend for the end-to-end experiment.
 //
 // This is the only part of the repository that is not standard-library-only,
 // because C++ has no HTTP in its standard library: it uses Winsock to talk to
@@ -32,7 +32,7 @@
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 
-namespace olivefs {
+namespace vault {
 namespace experiment {
 
 // Wall-clock and server-reported time for a single request, in milliseconds.
@@ -228,4 +228,4 @@ private:
 };
 
 }  // namespace experiment
-}  // namespace olivefs
+}  // namespace vault

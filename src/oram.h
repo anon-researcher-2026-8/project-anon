@@ -1,4 +1,4 @@
-// OliveFS -- the server side: one non-recursive Path ORAM tree.
+// Vault -- the server side: one non-recursive Path ORAM tree.
 //
 // The server is honest-but-curious and holds nothing but ciphertext. It stores
 // a single full binary tree (Section 3.1) in which every node is a bucket of
@@ -18,7 +18,7 @@
 #include <random>
 #include <vector>
 
-namespace olivefs {
+namespace vault {
 
 // One slot as it sits on the server: nonce || ciphertext of
 // (key || value || leaf). Fixed width, so the server learns nothing from size.
@@ -132,4 +132,4 @@ private:
     std::vector<Bucket> nodes_;
 };
 
-}  // namespace olivefs
+}  // namespace vault

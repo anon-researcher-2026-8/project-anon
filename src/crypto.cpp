@@ -1,4 +1,4 @@
-// OliveFS -- implementation of the primitives declared in crypto.h.
+// Vault -- implementation of the primitives declared in crypto.h.
 // See that header for the role each one plays in the construction.
 
 #include "crypto.h"
@@ -7,7 +7,7 @@
 #include <cstring>
 #include <random>
 
-namespace olivefs {
+namespace vault {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -299,4 +299,4 @@ std::array<unsigned char, kNonceSize> randomNonce() {
     return n;
 }
 
-}  // namespace olivefs
+}  // namespace vault

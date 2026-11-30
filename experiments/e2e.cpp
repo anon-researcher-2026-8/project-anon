@@ -1,4 +1,4 @@
-// OliveFS -- end-to-end experiment against a real object-store protocol.
+// Vault -- end-to-end experiment against a real object-store protocol.
 //
 // What this measures, and why:
 //
@@ -23,7 +23,7 @@
 // are measured and reported separately.
 
 #include "../src/crypto.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 #include "remote_store.h"
 
 #include <chrono>
@@ -36,10 +36,10 @@
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using olivefs::Bytes;
-using olivefs::Key;
-using olivefs::Leaf;
-using olivefs::Slot;
+using vault::Bytes;
+using vault::Key;
+using vault::Leaf;
+using vault::Slot;
 
 double msBetween(Clock::time_point a, Clock::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
@@ -73,24 +73,24 @@ int main(int argc, char** argv) {
     const std::size_t levels = 9;   // N = 2^8 leaves, the prototype scale
     const int kOps = 200;
 
-    std::cout << "\nOliveFS end-to-end experiment\n";
+    std::cout << "\nVault end-to-end experiment\n";
     std::cout << "=============================\n\n";
     std::cout << "Object store: http://" << host << ":" << port << "\n";
     std::cout << "Tree: L = " << levels << ", N = " << (1u << (levels - 1))
-              << " leaves, block = " << olivefs::kBlockSize << " B\n\n";
+              << " leaves, block = " << vault::kBlockSize << " B\n\n";
 
-    olivefs::experiment::RemoteStore store(levels, host, port);
+    vault::experiment::RemoteStore store(levels, host, port);
     store.clear();
 
-    Key key = olivefs::randomKey();
-    olivefs::Client client(store, key);
+    Key key = vault::randomKey();
+    vault::Client client(store, key);
 
     // ---------------------------------------------------------------------
     // 1. End-to-end file operations over HTTP
     // ---------------------------------------------------------------------
     std::cout << "1. End-to-end file operations over HTTP\n\n";
 
-    Bytes payload(olivefs::kBlockSize, 0);
+    Bytes payload(vault::kBlockSize, 0);
     for (std::size_t i = 0; i < 16; ++i)
         payload[i] = static_cast<unsigned char>(i);
 
@@ -204,20 +204,20 @@ int main(int argc, char** argv) {
     std::cout << "4. End-to-end latency with measured cloud round trips\n\n";
     std::cout << "   " << std::left << std::setw(44) << "endpoint"
               << std::setw(14) << "RTT (ms)" << std::setw(14)
-              << "OliveFS (ms)" << std::setw(14) << "recursive (ms)" << "\n";
+              << "Vault (ms)" << std::setw(14) << "recursive (ms)" << "\n";
     printRule();
 
     for (const auto& ep : kEndpoints) {
-        // OliveFS: one round trip. Recursive Path ORAM: four sequential ones,
+        // Vault: one round trip. Recursive Path ORAM: four sequential ones,
         // each paying the round-trip time; its per-round payload is smaller,
         // so its transfer term is lower, which we approximate by scaling the
         // measured transfer cost by the ratio of the two bandwidth models
         // (600 KB against 248 KB over four rounds, i.e. ~0.6x per round).
-        double olive = ep.rtt_ms + non_network;
+        double vault = ep.rtt_ms + non_network;
         double recursive = 4 * ep.rtt_ms + non_network * 4 * 0.6;
         std::cout << "   " << std::left << std::setw(44) << ep.label
                   << std::setw(14) << std::fixed << std::setprecision(1)
-                  << ep.rtt_ms << std::setw(14) << olive << std::setw(14)
+                  << ep.rtt_ms << std::setw(14) << vault << std::setw(14)
                   << recursive << "\n";
     }
 
@@ -225,9 +225,9 @@ int main(int argc, char** argv) {
               << "   implied by the three-level position map of Section 6.2.1 at\n"
               << "   N = 2^30 with 1 KB blocks. The 200 ms interactivity threshold\n"
               << "   is crossed by the recursive design at every endpoint tested.\n"
-              << "   OliveFS stays under it wherever the round trip itself does\n"
+              << "   Vault stays under it wherever the round trip itself does\n"
               << "   (the three nearer endpoints); even at the most distant one,\n"
-              << "   where a round trip alone already exceeds 200 ms, OliveFS's\n"
+              << "   where a round trip alone already exceeds 200 ms, Vault's\n"
               << "   single round trip is 4x below recursive Path ORAM.\n\n";
 
     return 0;

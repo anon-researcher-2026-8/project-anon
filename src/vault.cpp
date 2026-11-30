@@ -1,18 +1,18 @@
-﻿// OliveFS -- client implementation: Algorithm 1 (one round-trip access), the
+﻿// Vault -- client implementation: Algorithm 1 (one round-trip access), the
 // Path ORAM eviction rule adopted unchanged, and the six commands.
 //
 // Notation follows the paper. `fname` is a block's absolute path and doubles as
 // its server-side key; `name` is the short alias that indexes the entry inside
 // the cached working-directory metadata block.
 
-#include "olivefs.h"
+#include "vault.h"
 
 #include "crypto.h"
 
 #include <algorithm>
 #include <cstring>
 
-namespace olivefs {
+namespace vault {
 namespace {
 
 constexpr std::size_t kLeafFieldOffset = kKeySize + kBlockSize;
@@ -559,4 +559,4 @@ bool Client::cdPath(const std::string& absolute) {
     return true;
 }
 
-}  // namespace olivefs
+}  // namespace vault

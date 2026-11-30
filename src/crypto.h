@@ -1,4 +1,4 @@
-// OliveFS -- cryptographic primitives, implemented against the standard
+// Vault -- cryptographic primitives, implemented against the standard
 // library only (no OpenSSL, no Crypto++).
 //
 // Two primitives are needed, matching Section 2.2 of the paper:
@@ -16,7 +16,7 @@
 
 #include "params.h"
 
-namespace olivefs {
+namespace vault {
 
 // ---------------------------------------------------------------------------
 // BLAKE2b (RFC 7693)
@@ -66,4 +66,4 @@ Key randomKey();
 // Draws a fresh 16-byte slot nonce.
 std::array<unsigned char, kNonceSize> randomNonce();
 
-}  // namespace olivefs
+}  // namespace vault

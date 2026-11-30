@@ -1,4 +1,4 @@
-// OliveFS -- implementation of the in-memory tree declared in oram.h.
+// Vault -- implementation of the in-memory tree declared in oram.h.
 //
 // The tree shape, leaf paths and cost accounting live in the PathStore base
 // class; only the storage of buckets is specific to this implementation.
@@ -9,7 +9,7 @@
 
 #include <stdexcept>
 
-namespace olivefs {
+namespace vault {
 
 OramTree::OramTree(std::size_t levels) : PathStore(levels) {
     if (levels == 0 || levels > 62)
@@ -67,4 +67,4 @@ void OramTree::writePath(Leaf leaf, const std::vector<Slot>& slots) {
     ++round_trips_;
 }
 
-}  // namespace olivefs
+}  // namespace vault

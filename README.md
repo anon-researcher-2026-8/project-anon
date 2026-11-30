@@ -1,6 +1,6 @@
 # Vault: Oblivious RAM with Dynamically Loaded Directory Position Maps
 
-OliveFS is a reference implementation of an oblivious file system that delivers every file operation in a **single round trip (1 RT)** with O(log N) bandwidth and O(lambda) client storage. It eliminates the recursive position map entirely via deterministic leaf computation, co-designing the oblivious layer with file-system semantics (directory navigation, working-directory locality, and a six-command interface).
+Vault is a reference implementation of an oblivious file system that delivers every file operation in a **single round trip (1 RT)** with O(log N) bandwidth and O(lambda) client storage. It eliminates the recursive position map entirely via deterministic leaf computation, co-designing the oblivious layer with file-system semantics (directory navigation, working-directory locality, and a six-command interface).
 
 ## Features
 
@@ -13,21 +13,21 @@ OliveFS is a reference implementation of an oblivious file system that delivers 
 ## Directory Structure
 
 ```
-olivefs/
+vault/
 |-- src/                    # Core library
 |   |-- params.h            # Tunable parameters (block size, fanout, stash bound, etc.)
 |   |-- crypto.h            # Cryptographic primitive interfaces
 |   |-- crypto.cpp          # BLAKE2b hash + AES-128-CTR implementation
 |   |-- oram.h              # Non-recursive Path ORAM tree interface
 |   |-- oram.cpp            # ORAM tree read-path / write-path / eviction
-|   |-- olivefs.h           # File-system layer interface
-|   `-- olivefs.cpp         # Six-command oblivious file system implementation
+|   |-- vault.h           # File-system layer interface
+|   `-- vault.cpp         # Six-command oblivious file system implementation
 |-- tests/
 |   `-- test.cpp            # Correctness test suite (8 test groups)
 |-- bench/
 |   `-- bench.cpp           # Performance benchmark (local CPU time, bandwidth)
 |-- shell/
-|   `-- shell.cpp           # Interactive OliveFS shell (REPL)
+|   `-- shell.cpp           # Interactive Vault shell (REPL)
 |-- experiments/
 |   |-- storage_server.py   # HTTP/1.1 object-store server for end-to-end tests
 |   |-- remote_store.h      # Remote storage client interface
@@ -79,16 +79,16 @@ build_e2e.bat
 
 ```bash
 # Core library + test
-g++ -std=c++20 -O2 -I src tests/test.cpp src/crypto.cpp src/oram.cpp src/olivefs.cpp -o build/test
+g++ -std=c++20 -O2 -I src tests/test.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/test
 
 # Benchmark
-g++ -std=c++20 -O2 -I src bench/bench.cpp src/crypto.cpp src/oram.cpp src/olivefs.cpp -o build/bench
+g++ -std=c++20 -O2 -I src bench/bench.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/bench
 
 # Shell
-g++ -std=c++20 -O2 -I src shell/shell.cpp src/crypto.cpp src/oram.cpp src/olivefs.cpp -o build/shell
+g++ -std=c++20 -O2 -I src shell/shell.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/shell
 
 # End-to-end (requires WinHTTP on Windows; porting needed for POSIX)
-g++ -std=c++20 -O2 -I src -I experiments experiments/e2e.cpp src/crypto.cpp src/oram.cpp src/olivefs.cpp -o build/e2e -lwinhttp
+g++ -std=c++20 -O2 -I src -I experiments experiments/e2e.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/e2e -lwinhttp
 ```
 
 ## Usage
@@ -150,7 +150,7 @@ Example session:
 > mkdir notes
 > cd notes
 > put todo "buy milk, write paper"
-> put diary "day 1: started OliveFS"
+> put diary "day 1: started Vault"
 > ls
   todo
   diary
@@ -184,7 +184,7 @@ build\e2e.exe
 ```
 
 The end-to-end experiment:
-- Drives the actual OliveFS client against the HTTP object store
+- Drives the actual Vault client against the HTTP object store
 - Measures round-trip count per access (target: 1.00)
 - Measures wall-clock latency and decomposes it into read / write-back / server-processing
 - Validates zero failures across 200 operations

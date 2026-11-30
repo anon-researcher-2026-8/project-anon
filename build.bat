@@ -1,6 +1,6 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM OliveFS -- MSVC build script (C++20, standard library only).
+REM Vault -- MSVC build script (C++20, standard library only).
 REM
 REM   build.bat          build and run the correctness tests
 REM   build.bat bench    build the benchmark only
@@ -21,7 +21,7 @@ if not exist %VCVARS% (
 call %VCVARS% >nul 2>&1
 
 set CXXFLAGS=/nologo /std:c++20 /EHsc /O2 /W3 /permissive-
-set SRCS=src\crypto.cpp src\oram.cpp src\olivefs.cpp
+set SRCS=src\crypto.cpp src\oram.cpp src\vault.cpp
 
 if not exist build mkdir build
 

@@ -1,17 +1,17 @@
-// OliveFS -- correctness tests.
+// Vault -- correctness tests.
 //
 // Two things are checked here. First, the two primitives are verified against
 // published test vectors, because a self-contained implementation is only
 // trustworthy if it reproduces known answers. Second, the file system is
 // exercised against a reference model held in ordinary STL containers: every
-// operation is issued to OliveFS and to the model, and the two are required to
+// operation is issued to Vault and to the model, and the two are required to
 // agree after each step.
 //
 // The tree is small (L = 9, i.e. 256 leaves) because the point is correctness,
 // not scale; bench.cpp measures cost.
 
 #include "../src/crypto.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 
 #include <iostream>
 #include <map>
@@ -30,7 +30,7 @@ void check(bool cond, const std::string& what, int line) {
 
 #define CHECK(cond) check((cond), #cond, __LINE__)
 
-std::string toHex(const olivefs::Bytes& b) {
+std::string toHex(const vault::Bytes& b) {
     static const char* digits = "0123456789abcdef";
     std::string s;
     for (unsigned char c : b) {
@@ -55,21 +55,21 @@ void testAesVector() {
     unsigned char in[16];
     for (int i = 0; i < 16; ++i) in[i] = static_cast<unsigned char>(i * 0x11);
     unsigned char out[16];
-    olivefs::aes128EncryptBlock(key, in, out);
+    vault::aes128EncryptBlock(key, in, out);
 
-    olivefs::Bytes got(out, out + 16);
+    vault::Bytes got(out, out + 16);
     CHECK(toHex(got) == "69c4e0d86a7b0430d8cdb78070b4c55a");
     std::cout << "    ciphertext = " << toHex(got) << "\n";
 
     // CTR must be an involution: encrypting twice returns the plaintext.
-    unsigned char nonce[olivefs::kNonceSize];
-    for (int i = 0; i < olivefs::kNonceSize; ++i)
+    unsigned char nonce[vault::kNonceSize];
+    for (int i = 0; i < vault::kNonceSize; ++i)
         nonce[i] = static_cast<unsigned char>(i);
-    olivefs::Bytes msg(200);
+    vault::Bytes msg(200);
     for (std::size_t i = 0; i < msg.size(); ++i) msg[i] = static_cast<unsigned char>(i);
-    olivefs::Bytes cipher(msg.size()), back(msg.size());
-    olivefs::aes128Ctr(key, nonce, msg.data(), cipher.data(), msg.size());
-    olivefs::aes128Ctr(key, nonce, cipher.data(), back.data(), cipher.size());
+    vault::Bytes cipher(msg.size()), back(msg.size());
+    vault::aes128Ctr(key, nonce, msg.data(), cipher.data(), msg.size());
+    vault::aes128Ctr(key, nonce, cipher.data(), back.data(), cipher.size());
     CHECK(back == msg);
     // And the ciphertext must not resemble the plaintext.
     CHECK(cipher != msg);
@@ -79,7 +79,7 @@ void testBlake2bVector() {
     std::cout << "[2] BLAKE2b against the RFC 7693 vector\n";
     // BLAKE2b-512("abc") from the RFC's appendix.
     std::string abc = "abc";
-    auto digest = olivefs::blake2b(
+    auto digest = vault::blake2b(
         reinterpret_cast<const unsigned char*>(abc.data()), abc.size());
     const std::string expected =
         "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"
@@ -88,12 +88,12 @@ void testBlake2bVector() {
     std::cout << "    blake2b(\"abc\") = " << toHex(digest).substr(0, 32) << "...\n";
 
     // Keyed hashing must differ from unkeyed, and be deterministic.
-    olivefs::Key k{};
+    vault::Key k{};
     for (std::size_t i = 0; i < k.size(); ++i) k[i] = static_cast<unsigned char>(i);
-    auto keyed = olivefs::blake2b(
+    auto keyed = vault::blake2b(
         reinterpret_cast<const unsigned char*>(abc.data()), abc.size(), k.data(),
         k.size());
-    auto keyed_again = olivefs::blake2b(
+    auto keyed_again = vault::blake2b(
         reinterpret_cast<const unsigned char*>(abc.data()), abc.size(), k.data(),
         k.size());
     CHECK(keyed != digest);
@@ -106,11 +106,11 @@ void testBlake2bVector() {
 
 void testRoundTrip() {
     std::cout << "[3] put / get round trip\n";
-    olivefs::OramTree tree(9);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     const std::string text = "the quick brown fox";
     std::copy(text.begin(), text.end(), payload.begin());
 
@@ -120,7 +120,7 @@ void testRoundTrip() {
     if (got) CHECK(*got == payload);
 
     // Overwrite.
-    olivefs::Bytes payload2 = payload;
+    vault::Bytes payload2 = payload;
     payload2[0] = 'T';
     CHECK(client.put("a", payload2));
     auto got2 = client.get("a");
@@ -132,11 +132,11 @@ void testRoundTrip() {
 
 void testDeleteAndRevive() {
     std::cout << "[4] delete, revive, and counter continuation\n";
-    olivefs::OramTree tree(9);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     payload[0] = 'x';
 
     CHECK(client.put("f", payload));
@@ -146,7 +146,7 @@ void testDeleteAndRevive() {
     CHECK(!client.get("f").has_value());
 
     // Re-creating the same name must succeed and must serve the new content.
-    olivefs::Bytes payload2(olivefs::kBlockSize, 0);
+    vault::Bytes payload2(vault::kBlockSize, 0);
     payload2[0] = 'y';
     CHECK(client.put("f", payload2));
     auto got = client.get("f");
@@ -155,11 +155,11 @@ void testDeleteAndRevive() {
 
 void testDirectories() {
     std::cout << "[5] mkdir / cd / ls and navigation cost\n";
-    olivefs::OramTree tree(9);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     payload[0] = 'd';
 
     CHECK(client.mkdir("sub"));
@@ -196,15 +196,15 @@ void testDirectories() {
     CHECK(client.cwd() == "/s2/s3");
 }
 
-// A reference model: path -> content, so that OliveFS can be checked against
+// A reference model: path -> content, so that Vault can be checked against
 // something that has nothing to do with ORAM.
 void testRandomWorkload() {
     std::cout << "[6] randomised workload against a reference model\n";
-    olivefs::OramTree tree(11);  // 1024 leaves
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(11);  // 1024 leaves
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    std::map<std::string, olivefs::Bytes> model;
+    std::map<std::string, vault::Bytes> model;
     std::mt19937 rng(20260822);
 
     const int kRounds = 400;
@@ -215,7 +215,7 @@ void testRandomWorkload() {
         std::string name = "f" + std::to_string(rng() % 48);
 
         if (op < 55) {  // put
-            olivefs::Bytes payload(olivefs::kBlockSize, 0);
+            vault::Bytes payload(vault::kBlockSize, 0);
             for (std::size_t i = 0; i < 16; ++i)
                 payload[i] = static_cast<unsigned char>(rng() & 0xff);
             payload[16] = static_cast<unsigned char>(round & 0xff);
@@ -248,11 +248,11 @@ void testRandomWorkload() {
 
 void testStaysWithinBound() {
     std::cout << "[7] stash stays well inside the O(lambda) bound\n";
-    olivefs::OramTree tree(11);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(11);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     for (int i = 0; i < 40; ++i) client.put("f" + std::to_string(i), payload);
     for (int round = 0; round < 3000; ++round) {
         std::string name = "f" + std::to_string(round % 40);
@@ -260,17 +260,17 @@ void testStaysWithinBound() {
     }
     std::cout << "    peak stash = " << client.maxStashSeen()
               << ", mean = " << client.meanStash()
-              << " (bound = " << olivefs::kStashCapacity << ")\n";
-    CHECK(client.maxStashSeen() < olivefs::kStashCapacity);
+              << " (bound = " << vault::kStashCapacity << ")\n";
+    CHECK(client.maxStashSeen() < vault::kStashCapacity);
 }
 
 void testSingleRoundTrip() {
     std::cout << "[8] every file operation is one round trip\n";
-    olivefs::OramTree tree(9);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     CHECK(client.put("a", payload));
 
     // Each access is one path read and one path write, which the server counts
@@ -291,7 +291,7 @@ void testSingleRoundTrip() {
 int main() {
     // Unbuffered, so that a crash still shows how far the run got.
     std::cout << std::unitbuf;
-    std::cout << "OliveFS correctness tests\n";
+    std::cout << "Vault correctness tests\n";
     std::cout << "=========================\n\n";
 
     testAesVector();

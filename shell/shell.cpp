@@ -1,4 +1,4 @@
-﻿// OliveFS -- interactive shell for the six oblivious commands.
+﻿// Vault -- interactive shell for the six oblivious commands.
 //
 // Usage:
 //   shell.exe              start with a fresh in-memory tree (L=12)
@@ -16,7 +16,7 @@
 //   quit | exit            leave the shell
 
 #include "../src/crypto.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 
 #include <algorithm>
 #include <iostream>
@@ -40,14 +40,14 @@ std::vector<std::string> tokenize(const std::string& line) {
     return tokens;
 }
 
-olivefs::Bytes textToPayload(const std::string& text) {
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
-    std::size_t n = std::min(text.size(), olivefs::kBlockSize);
+vault::Bytes textToPayload(const std::string& text) {
+    vault::Bytes payload(vault::kBlockSize, 0);
+    std::size_t n = std::min(text.size(), vault::kBlockSize);
     std::copy(text.begin(), text.begin() + n, payload.begin());
     return payload;
 }
 
-std::string payloadToText(const olivefs::Bytes& payload) {
+std::string payloadToText(const vault::Bytes& payload) {
     std::string s;
     for (unsigned char c : payload) {
         if (c == 0) break;
@@ -59,7 +59,7 @@ std::string payloadToText(const olivefs::Bytes& payload) {
 
 void printHelp() {
     std::cout <<
-        "OliveFS shell -- six oblivious commands (Section 4.4)\n"
+        "Vault shell -- six oblivious commands (Section 4.4)\n"
         "\n"
         "  cd <dir>        enter subdirectory; cd / = root; cd .. = up\n"
         "  ls              list current directory (local, 0 RT)\n"
@@ -74,7 +74,7 @@ void printHelp() {
         "Every command except ls and cd / costs one round trip per level.\n";
 }
 
-void printStatus(const olivefs::Client& client, const olivefs::PathStore& store) {
+void printStatus(const vault::Client& client, const vault::PathStore& store) {
     std::cout << "  cwd:          " << client.cwd() << "\n";
     std::cout << "  stash size:   " << client.stashSize() << " blocks\n";
     std::cout << "  peak stash:   " << client.maxStashSeen() << " blocks\n";
@@ -94,19 +94,19 @@ int main(int argc, char** argv) {
         catch (...) { std::cerr << "Invalid tree depth: " << argv[1] << "\n"; return 1; }
     }
 
-    olivefs::OramTree tree(levels);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(levels);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    std::cout << "OliveFS interactive shell\n";
+    std::cout << "Vault interactive shell\n";
     std::cout << "==========================\n";
     std::cout << "Tree: L=" << levels << " (" << tree.numLeaves()
-              << " leaves), block size " << olivefs::kBlockSize << " bytes\n";
+              << " leaves), block size " << vault::kBlockSize << " bytes\n";
     std::cout << "Type help for commands, quit to exit.\n\n";
 
     std::string line;
     while (true) {
-        std::cout << "olivefs:" << client.cwd() << "$ ";
+        std::cout << "vault:" << client.cwd() << "$ ";
         if (!std::getline(std::cin, line)) break;
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
             line.pop_back();

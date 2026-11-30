@@ -1,7 +1,7 @@
-// OliveFS -- compile-time parameters and on-the-wire block formats.
+// Vault -- compile-time parameters and on-the-wire block formats.
 //
 // This header fixes every constant that the paper's construction depends on.
-// The notation follows Sections 3.1-3.3 of "OliveFS: A Single-Round Oblivious
+// The notation follows Sections 3.1-3.3 of "Vault: A Single-Round Oblivious
 // File System with O(log N) Complexity for Micro-File Workloads".
 //
 // Everything here is a compile-time constant, so a deployment picks its
@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace olivefs {
+namespace vault {
 
 // ---------------------------------------------------------------------------
 // Section 3.2 -- blocks
@@ -120,4 +120,4 @@ struct DirEntry {
     }
 };
 
-}  // namespace olivefs
+}  // namespace vault

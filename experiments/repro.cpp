@@ -3,18 +3,18 @@
 // server/network bug.
 #include "../src/crypto.h"
 #include "../src/oram.h"
-#include "../src/olivefs.h"
+#include "../src/vault.h"
 
 #include <iostream>
 #include <string>
 
 int main() {
     std::cout << std::unitbuf;
-    olivefs::OramTree tree(9);
-    olivefs::Key key = olivefs::randomKey();
-    olivefs::Client client(tree, key);
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
 
-    olivefs::Bytes payload(olivefs::kBlockSize, 0);
+    vault::Bytes payload(vault::kBlockSize, 0);
     for (std::size_t i = 0; i < 16; ++i)
         payload[i] = static_cast<unsigned char>(i);
 
