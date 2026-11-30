@@ -1,4 +1,4 @@
-# OliveFS: A Single-Round Oblivious File System
+# Vault: Oblivious RAM with Dynamically Loaded Directory Position Maps
 
 OliveFS is a reference implementation of an oblivious file system that delivers every file operation in a **single round trip (1 RT)** with O(log N) bandwidth and O(lambda) client storage. It eliminates the recursive position map entirely via deterministic leaf computation, co-designing the oblivious layer with file-system semantics (directory navigation, working-directory locality, and a six-command interface).
 
