@@ -1,224 +1,260 @@
-# Vault: Oblivious RAM with Dynamically Loaded Directory Position Maps
+# Vault: Directory Position Maps for Oblivious RAM
 
-Vault is a reference implementation of an oblivious file system that delivers every file operation in a **single round trip (1 RT)** with O(log N) bandwidth and O(lambda) client storage. It eliminates the recursive position map entirely via deterministic leaf computation, co-designing the oblivious layer with file-system semantics (directory navigation, working-directory locality, and a six-command interface).
+Vault is a reference implementation of an ORAM whose position map is **loaded one
+directory at a time**. A directory block *is* the position map of its own entries:
+each entry carries a 63-bit access counter, and a block's leaf identifier is
+derived locally as `hash(K || fname || c)`. There is no global position map and no
+recursive position-map ORAM.
+
+The cost of an access follows the working set instead of the store size:
+
+- a block of the resident working directory costs **one ORAM access** — one path
+  read plus the write-back of that same path — so a hot block is `O(1)` and moves
+  `O(log N)` payload bytes;
+- a block outside it costs `d+1` accesses at directory depth `d`, so a cold block
+  is `O(d)`, and entering a directory of depth `d` costs `d` accesses;
+- over `m` accesses to the blocks of one directory the mean is `1 + d/m`;
+- client state stays **fixed**: a stash of `R = lambda` blocks plus two resident
+  directory blocks, i.e. `2 + lambda = 130` blocks = `(2 + lambda) * s` bytes,
+  independent of `N`. The block size `s` is a deployment parameter; what is fixed
+  is the block count.
+
+The interface is six commands confined to the working directory: `cd`, `ls`,
+`mkdir`, `put`, `get`, `delete`.
 
 ## Features
 
-- **Single-round-trip access**: every put/get/delete/mkdir/cd completes in one server round trip within the working directory
-- **Statistical security**: provably oblivious under the random-oracle + ideal-cipher model
-- **Micro-file native**: supports arbitrary small block sizes (256 B, 1 KB, 4 KB) with no lower bound
-- **File-system interface**: six commands (cd, ls, mkdir, put, get, delete) with directory metadata doubling as the position map
-- **Self-contained C++20**: no external cryptographic dependencies (BLAKE2b and AES-CTR implemented from scratch)
+- **Dynamically loaded directory position map**: the map is fetched on `cd` and
+  released on exit, and it needs no validation, epoch, or re-fetch, because the
+  identifier is derived rather than stored.
+- **Fresh leaf identifiers by construction**: a persistent high-water mark and
+  retained counters keep hash inputs non-repeating across deletion, revival and
+  slot recycling. A revival advances the retained counter *before* its first
+  access, so it never reuses the deletion's leaf identifier.
+- **Uniform access pattern**: every access reads one path and writes that same
+  path back; unused slots are refilled with freshly encrypted dummies, and
+  initialization fills every slot with an encrypted dummy.
+- **Self-contained C++20**: BLAKE2b and AES-128-CTR are implemented in
+  `src/crypto.cpp`, verified against the RFC 7693 and FIPS 197 test vectors.
 
 ## Directory Structure
 
 ```
 vault/
-|-- src/                    # Core library
-|   |-- params.h            # Tunable parameters (block size, fanout, stash bound, etc.)
-|   |-- crypto.h            # Cryptographic primitive interfaces
-|   |-- crypto.cpp          # BLAKE2b hash + AES-128-CTR implementation
-|   |-- oram.h              # Non-recursive Path ORAM tree interface
-|   |-- oram.cpp            # ORAM tree read-path / write-path / eviction
-|   |-- vault.h           # File-system layer interface
-|   `-- vault.cpp         # Six-command oblivious file system implementation
-|-- tests/
-|   `-- test.cpp            # Correctness test suite (8 test groups)
-|-- bench/
-|   `-- bench.cpp           # Performance benchmark (local CPU time, bandwidth)
-|-- shell/
-|   `-- shell.cpp           # Interactive Vault shell (REPL)
+|-- src/                    # Core library (standard library only)
+|   |-- params.h            # Block size, fanout, counter width, stash bound
+|   |-- crypto.h/.cpp       # BLAKE2b and AES-128-CTR
+|   |-- oram.h/.cpp         # One non-recursive Path ORAM tree and its store interface
+|   |-- vault.h/.cpp        # Algorithm 1 and the six commands
+|-- tests/test.cpp          # 12 correctness and protocol-shape test groups
+|-- bench/bench.cpp         # Prototype measurements: accesses, bandwidth, local time, stash
+|-- shell/shell.cpp         # Interactive shell (REPL)
 |-- experiments/
-|   |-- storage_server.py   # HTTP/1.1 object-store server for end-to-end tests
-|   |-- remote_store.h      # Remote storage client interface
-|   |-- e2e.cpp             # End-to-end cloud validation experiment
-|   |-- repro.cpp           # Reproducibility script 1
-|   `-- repro2.cpp          # Reproducibility script 2
-|-- build/                  # Compiled binaries (after build)
-|   |-- test.exe
-|   |-- bench.exe
-|   |-- shell.exe
-|   |-- e2e.exe
-|   |-- repro.exe
-|   `-- repro2.exe
-|-- build.bat               # Build script (test + bench)
-|-- build_shell.bat         # Build script for the interactive shell
-|-- build_e2e.bat           # Build script for end-to-end experiments
-`-- README.md               # This file
+|   |-- storage_server.py   # Loopback HTTP/1.1 object store
+|   |-- remote_store.h      # Winsock backend implementing the same store interface
+|   |-- e2e.cpp             # Loopback latency decomposition + live cloud RTT probes
+|   |-- stash.cpp           # Height-26 cyclic stash run over 5*10^7 operations
+|   |-- model.py            # Closed-form reproduction of the paper's class-C tables
+|   |-- results/            # Raw program output from the reproduction runs
+|   |-- repro.cpp           # Access-pattern driver against the in-memory tree
+|   `-- repro2.cpp          # Access-pattern driver against the HTTP store
+|-- build/                  # Generated binaries (not distributed in the source ZIP)
+|-- build.bat               # MSVC build: tests, bench, shell, experiments, all
+|-- build_shell.bat         # Wrapper for build.bat shell
+|-- build_e2e.bat           # Wrapper for build.bat experiments
+`-- README.md
 ```
 
-## Build Instructions
+## Build
 
-### Prerequisites
-
-- A C++20-capable compiler (MSVC 2022+, GCC 11+, or Clang 14+)
-- Python 3.8+ (only for the end-to-end storage server)
-- Windows (build scripts are .bat; on Linux/macOS use the equivalent g++ commands shown below)
-
-### Build All (Windows)
+Prerequisites: a C++20 compiler (MSVC 2022 or later, GCC 11+, Clang 14+), and
+Python 3.8+ for the object-store server and the closed-form models. Only the
+experiments use platform libraries: Winsock for the loopback store and WinHTTP
+for the cloud RTT probes.
 
 ```cmd
-build.bat
+build.bat            REM build and run the correctness tests
+build.bat bench      REM prototype benchmark
+build.bat shell      REM interactive shell
+build.bat experiments
+build.bat all
 ```
 
-This compiles tests/test.cpp and bench/bench.cpp and outputs binaries to build/.
+The script locates `vcvars64.bat` through `vswhere`, so it does not assume a
+Visual Studio version or edition.
 
-### Build the Interactive Shell
-
-```cmd
-build_shell.bat
-```
-
-### Build End-to-End Experiments
-
-```cmd
-build_e2e.bat
-```
-
-### Manual Build (Linux / macOS / generic)
+Equivalent manual commands on other platforms:
 
 ```bash
-# Core library + test
 g++ -std=c++20 -O2 -I src tests/test.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/test
-
-# Benchmark
 g++ -std=c++20 -O2 -I src bench/bench.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/bench
-
-# Shell
 g++ -std=c++20 -O2 -I src shell/shell.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/shell
-
-# End-to-end (requires WinHTTP on Windows; porting needed for POSIX)
-g++ -std=c++20 -O2 -I src -I experiments experiments/e2e.cpp src/crypto.cpp src/oram.cpp src/vault.cpp -o build/e2e -lwinhttp
 ```
+
+`experiments/stash.cpp` is freestanding. `experiments/e2e.cpp` and
+`experiments/repro2.cpp` are Windows-only as shipped, because their HTTP client
+uses Winsock and WinHTTP; porting them means replacing that transport, not the
+construction.
 
 ## Usage
 
-### 1. Run Correctness Tests
+### 1. Correctness tests
 
 ```cmd
 build\test.exe
 ```
 
-Runs 8 test groups covering:
-- Basic put/get/delete
-- Directory creation and navigation
-- Counter monotonicity and leaf freshness
-- Stash eviction correctness
-- Delete-and-recreate path-replay resistance
-- Long-name alias resolution
-- Large-file multi-block organization
-- Worst-case cyclic access stash behavior
+Twelve groups: the two primitive test vectors; put/get/overwrite; delete, revival
+and counter continuation; navigation and its cost; a randomised workload checked
+against an STL reference model; stash occupancy against `R`; one ORAM access per
+command; high-water-mark and 63-bit counter discipline; dummy-filled
+initialization; directory capacity `F = 85` with slot recycling; and a
+path-recording check that one access reads and writes a single path while a
+revival is served from the advanced counter.
 
-All tests print PASS/FAIL with a summary at the end.
-
-### 2. Run Performance Benchmark
+### 2. Prototype benchmark
 
 ```cmd
 build\bench.exe
 ```
 
-Reports:
-- Per-operation local CPU time (put, get, mkdir, cd)
-- Bandwidth per access (bytes moved per path read+write)
-- Stash occupancy statistics (average, max, tail)
+Reports ORAM accesses per command, measured bandwidth against both closed forms
+(`2*Z*L*s` payload and `2*Z*L*slot` physical), local time per command at height
+10 with a fixed key, a linear height fit extrapolated to `L = 31`, and cyclic
+stash occupancy.
 
-Default parameters: tree height 8, Z=4, 256-byte blocks, 500 operations per command. Edit src/params.h to change the configuration.
-
-### 3. Interactive Shell
+### 3. Interactive shell
 
 ```cmd
-build\shell.exe
+build\shell.exe 12
 ```
-
-Starts a REPL with the following commands:
-
-| Command | Description | Round Trips |
-|---------|-------------|-------------|
-| cd <dir> | Change to a subdirectory of the current working directory | 1 per level |
-| ls | List entries in the current directory (local, no network) | 0 |
-| mkdir <name> | Create a new subdirectory | 1 |
-| put <name> <content> | Upload a file (one block) | 1 |
-| get <name> | Download and print a file content | 1 |
-| delete <name> | Delete a file | 1 |
-| status | Show current path, stash size, and block count | 0 |
-| help | Show command reference | 0 |
-| quit | Exit the shell | 0 |
-
-Example session:
 
 ```
 > mkdir notes
 > cd notes
-> put todo "buy milk, write paper"
-> put diary "day 1: started Vault"
-> ls
-  todo
-  diary
+> put todo "buy milk"
 > get todo
-buy milk, write paper
-> delete todo
 > ls
-  diary
-> cd ..
+> delete todo
 > status
-Path: /
-Stash: 3 blocks
-Total files: 2
+> cd /
+> quit
 ```
 
-### 4. End-to-End Cloud Validation
+`status` prints the working directory, stash occupancy, ORAM access count,
+high-water mark and resident block count.
 
-First, start the storage server:
+### 4. End-to-end object-store experiment
 
 ```cmd
 cd experiments
-python storage_server.py
+python storage_server.py 8099 9
 ```
 
-This starts an HTTP/1.1 object store on http://localhost:8080 that accepts GET/PUT requests keyed by bucket index, simulating a production object-store backend.
-
-Then, in another terminal:
+then, in another terminal:
 
 ```cmd
-build\e2e.exe
+build\e2e.exe 127.0.0.1 8099 --rtt
 ```
 
-The end-to-end experiment:
-- Drives the actual Vault client against the HTTP object store
-- Measures round-trip count per access (target: 1.00)
-- Measures wall-clock latency and decomposes it into read / write-back / server-processing
-- Validates zero failures across 200 operations
-- Combines with live cloud-storage RTTs to estimate wide-area latency
+The experiment runs 200 `put`/`get` pairs (400 ORAM accesses) over HTTP/1.1,
+reports wall time per access decomposed into path read, awaited write-back,
+server processing and local work, and checks the measured physical bytes against
+`2*Z*L*slot`. It then measures the cost of `a` dependent accesses, probes the four
+cloud endpoints for a median RTT over 25 warm TLS requests, and derives the
+network-only terms `(2a-1)*r` and `2a*r` for `a = 1` (hot Vault) and `a = 4`
+(recursive Path ORAM at the four-tree capacity point).
 
-## Tunable Parameters
+Without `--rtt` the cloud probes are skipped and the latency table is computed
+from the RTTs printed in the paper, marked as such per row. An endpoint that
+cannot be reached is reported as unreachable.
 
-All parameters live in src/params.h:
+### 5. Large-scale stash run
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| kBlockSize | 1024 | Logical block size in bytes (256 / 1024 / 4096 recommended) |
-| kSlotsPerBucket | 4 | Z: slots per ORAM tree bucket |
-| kDirFanout | 128 | Max entries per directory block (= kBlockSize / kEntrySize) |
-| kEntrySize | 8 | Bytes per directory entry (4-byte name + 4-byte counter) |
-| kStashCap | 200 | Max stash blocks (lambda = 200, failure prob. 2^{-Omega(200)}) |
-| kMaxNameLen | 4 | Max short name characters (7-bit ASCII per character) |
-| kCounterMask | 0x7FFFFFFF | 31-bit access counter mask |
-| kDeletedFlag | 0x80000000 | 1-bit deleted flag (MSB of counter field) |
+```cmd
+build\stash.exe 26 50000000 20261130
+```
+
+Reproduces the height-26 cyclic-access run of Section 3.3: mean and maximum stash
+occupancy over `5*10^7` operations. A height-26 tree of encrypted 1 KiB slots
+would need hundreds of gigabytes, so this program simulates the same
+access-and-eviction discipline at bucket-tag granularity, which is all occupancy
+depends on: padding never enters the stash, and eviction reads only leaf tags.
+No encryption or timing is simulated.
+
+### 6. Closed-form models
+
+```cmd
+python experiments\model.py path\to\vault.tex
+```
+
+Recomputes the paper's class-C quantities from model functions and compares them
+against values parsed out of the paper source: entry packing and `F`, resident
+and recursive client blocks, flat-map bytes, the recursive level structure,
+payload and physical bandwidth, the recursion savings, the directory-session
+table, all seven block sizes of the bandwidth sweep, the Zipf depth table, and
+the network-only latency terms. Writes `experiments/model_results.txt` and exits
+non-zero if any comparison fails.
+
+## Parameters
+
+All parameters live in `src/params.h`.
+
+| Parameter | Value | Meaning |
+|-----------|-------|---------|
+| `kBlockSize` | 1024 | `s`, payload bytes per block; directory and secret blocks alike |
+| `kSlotsPerBucket` | 4 | `Z`, slots per tree bucket |
+| `kEntrySize` | 12 | 32-bit name handle + 63-bit counter + 1 deleted bit |
+| `kDirFanout` | 85 | `F = floor(s/12)`, entries per directory block |
+| `kCounterBits` | 63 | counters never wrap (assumption A3) |
+| `kStashCapacity` | 128 | `R = lambda`, overflow bound `2^-128` (assumption A4) |
+| `kResidentBlocks` | 130 | `2 + lambda` resident blocks, `(2+lambda)*s` bytes |
+| `kKeySize` | 64 | padded absolute-path field in a slot |
+| `kNonceSize` | 16 | fresh AES-CTR nonce per slot write-back |
+| `kSlotBytes` | 1112 | physical slot encoding: nonce + key + value + leaf |
+
+At the paper's capacity point (`N = 2^30`, `s = 1 KiB`, `Z = 4`) one Vault ORAM
+access moves 248 KiB of payload, while recursive Path ORAM with four trees of
+heights 31, 23, 15, 6 moves 600 KiB per operation with a cached root and 1200 KiB
+without. With matched root caching, position-map recursion accounts for 38–59% of
+the payload.
 
 ## Security Model
 
-- **Hash**: BLAKE2b keyed with a client-held secret K, modeled as a random oracle
-- **Cipher**: AES-128 in counter mode with a fresh nonce per write-back, modeled as an ideal cipher
-- **Guarantee**: statistical obliviousness -- the server view is simulatable from the operation count alone (see the accompanying paper for the full proof)
-- **Scope**: honest-but-curious server, single trusted client, no concurrency
+- **Leakage**: the pair `(L, t)` — the tree height and the total number of
+  accesses. Each access presents one complete path of ciphertexts and takes the
+  same path back; nothing ties a path to a block, a command, or a directory.
+- **Guarantee**: Vault is `(L, t)`-statistically secure against a passive,
+  honest-but-curious server, under the paper's four assumptions: a truly random
+  keyed hash (A1), counter-mode encryption modelled as information-theoretically
+  secure with key material derived from `K` and a fresh nonce (A2), no counter
+  wrap with persistence across clean restarts (A3), and no stash overflow (A4).
+- **Scope**: one trusted client, no concurrent writers. Integrity, rollback
+  protection and malicious-server behaviour are outside the model.
 
 ## Limitations
 
-- Single client only (no concurrent multi-client access)
-- Honest-but-curious adversary model (no active tampering)
-- Directory navigation costs 1 RT per level (working-set locality amortizes this)
-- Client storage is O(lambda) blocks (~200 KB at 1 KB blocks), larger than O(1)-client hierarchical ORAMs but still sub-megabyte
+- Every secret is exactly one fixed-size block; larger data is organised as more
+  secrets. Each directory occupies one block of at most `F = 85` entries, and
+  overflow requires explicit subdirectories.
+- The protocol operates on opaque 32-bit handles. The prototype packs up to four
+  7-bit ASCII characters into a handle and truncates longer names, so callers who
+  want human-readable names must keep those handles unique themselves; alias
+  resolution is outside the fixed-cost command interface.
+- `rename` is not a command: the name is part of the hash input, so a rename is a
+  `get` plus a `put` under the new name and a `delete` of the old entry.
+  Recursive deletion of a nonempty directory is outside the interface, and the
+  prototype refuses to delete a subdirectory.
+- The reference client always initialises a fresh tree. Persisting and reloading
+  the stash, directory block, nonce state and high-water mark across a clean
+  restart is part of the protocol model but is not wired into this prototype, and
+  an in-flight crash is outside it.
+- Multi-client access, concurrent writers, key rotation, variable-size objects
+  and multi-device synchronisation require additional mechanisms.
 
-## License
+## Reference
 
-This reference implementation is released for research and evaluation purposes. See the accompanying paper for citation details.
+Directory Position Maps for Oblivious RAM (Vault). The construction, the
+loaded-map freshness invariant, the `(L, t)` security analysis and the evaluation
+methodology are described there; this repository is the accompanying prototype
+and reproduction package.

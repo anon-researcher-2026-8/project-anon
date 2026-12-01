@@ -1,231 +1,218 @@
-// Vault -- benchmark.
+// Vault -- prototype benchmark (the M-class measurements of Section 9).
 //
-// Reports the four quantities the paper's evaluation rests on:
+// What is measured here, and how it maps to the paper:
 //
-//   1. Bandwidth per operation, measured from the bytes the server actually
-//      accounts for, and compared against the analytic model 2*Z*L*b.
-//   2. Round trips per operation, which is the paper's central claim: one.
-//   3. Stash occupancy -- peak and mean -- against the O(lambda) bound.
-//   4. Local (CPU-side) time per command, so that the network round trip can
-//      be seen to dominate.
+//   1. ORAM accesses per command. Every command except `ls` (local) and `cd`
+//      (one access per level) performs exactly one ORAM access, where an access
+//      is one path read plus the write-back of that same path.
+//   2. Bandwidth per access, measured from the bytes the store actually moves
+//      and compared against the two closed forms the paper separates: the
+//      payload count 2*Z*L*s and the physical slot encoding 2*Z*L*kSlotBytes.
+//   3. Local time per command at height 10 with 1 KiB blocks, the paper's
+//      prototype operating point, measured with a fixed key so that runs are
+//      comparable. `mkdir` is expected to match `put`.
+//   4. Height scaling: local time is fitted linearly in L over several heights
+//      and extrapolated to the deployment height L = 31 (an X-class figure).
+//   5. Stash occupancy under a cyclic pattern, against R = lambda = 128.
 //
-// The tree here is far smaller than the 1 TB deployment setting (N = 2^30,
-// L = 31) because it is held in memory; the last section extrapolates the
-// bandwidth to that setting using the model, which is exact rather than
-// asymptotic.
+// The tree is held in memory, so these heights are far below L = 31; nothing
+// here depends on N beyond the height of the path each access walks. The
+// closed-form capacity and latency tables are reproduced by
+// experiments/model.py, not by this program.
 
 #include "../src/crypto.h"
 #include "../src/vault.h"
 
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
-using Clock = std::chrono::high_resolution_clock;
+using Clock = std::chrono::steady_clock;
+using vault::Bytes;
+using vault::Key;
 
 double msSince(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
-void reportBandwidth() {
-    std::cout << "1. Bandwidth per operation\n";
-    std::cout << "   (measured on the prototype; Z = " << vault::kSlotsPerBucket
-              << ", block = " << vault::kBlockSize << " B)\n\n";
-    std::cout << "   " << std::left << std::setw(8) << "levels" << std::setw(12)
-              << "leaves" << std::setw(16) << "bytes/access" << std::setw(16)
-              << "model 2*Z*L*b" << std::setw(12) << "round trips"
-              << "\n";
-    std::cout << "   " << std::string(62, '-') << "\n";
+// A fixed key, so that the reported means are reproducible run to run.
+Key fixedKey() {
+    Key k{};
+    for (std::size_t i = 0; i < k.size(); ++i)
+        k[i] = static_cast<unsigned char>(i * 7 + 1);
+    return k;
+}
 
-    // The tree is held in memory, so these stay small: a tree of L levels has
-    // 2^L - 1 buckets of Z slots each.
+Bytes samplePayload() {
+    Bytes payload(vault::kBlockSize, 0);
+    for (std::size_t i = 0; i < 16; ++i) payload[i] = static_cast<unsigned char>(i);
+    return payload;
+}
+
+void reportAccesses() {
+    std::cout << "1. ORAM accesses per command (one path read + its write-back)\n\n";
+    vault::OramTree tree(11);
+    vault::Client client(tree, fixedKey());
+    Bytes payload = samplePayload();
+    client.put("a", payload);
+    client.mkdir("d");
+
+    struct Case { const char* name; std::uint64_t accesses; };
+    std::vector<Case> cases;
+    auto counted = [&](const char* label, auto&& fn) {
+        std::uint64_t before = tree.roundTrips();
+        fn();
+        cases.push_back({label, tree.roundTrips() - before});
+    };
+    counted("put", [&] { client.put("a", payload); });
+    counted("get", [&] { client.get("a"); });
+    counted("mkdir", [&] { client.mkdir("e"); });
+    counted("cd (one level)", [&] { client.cdRoot(); client.cd("d"); });
+    counted("cdRoot (root cached)", [&] { client.cdRoot(); });
+    counted("delete", [&] { client.cdRoot(); client.del("a"); });
+    counted("ls (local)", [&] { client.ls(); });
+
+    for (const Case& c : cases)
+        std::cout << "   " << std::left << std::setw(26) << c.name << c.accesses << "\n";
+    std::cout << "\n";
+}
+
+void reportBandwidth() {
+    std::cout << "2. Bandwidth per ORAM access\n";
+    std::cout << "   Z = " << vault::kSlotsPerBucket << ", s = " << vault::kBlockSize
+              << " B, slot encoding = " << vault::kSlotBytes << " B\n\n";
+    std::cout << "   " << std::left << std::setw(8) << "L" << std::setw(14)
+              << "measured B" << std::setw(14) << "2*Z*L*s" << std::setw(16)
+              << "2*Z*L*slot" << "\n";
+    std::cout << "   " << std::string(52, '-') << "\n";
+
     for (std::size_t levels : {std::size_t{9}, std::size_t{11}, std::size_t{13}}) {
         vault::OramTree tree(levels);
-        vault::Key key = vault::randomKey();
-        vault::Client client(tree, key);
-
-        vault::Bytes payload(vault::kBlockSize, 0);
+        vault::Client client(tree, fixedKey());
+        Bytes payload = samplePayload();
         for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i), payload);
 
         tree.resetCounters();
         const int kOps = 200;
         for (int i = 0; i < kOps; ++i) client.get("f" + std::to_string(i % 20));
 
-        double per_access = double(tree.bytesRead() + tree.bytesWritten()) / kOps;
-        double model = 2.0 * vault::kSlotsPerBucket * double(levels) *
-                       vault::kBlockSize;
-        double rounds = double(tree.roundTrips()) / kOps;
-
-        std::cout << "   " << std::left << std::setw(8) << levels
-                  << std::setw(12) << tree.numLeaves() << std::setw(16)
-                  << std::fixed << std::setprecision(0) << per_access
-                  << std::setw(16) << model << std::setw(12)
-                  << std::setprecision(2) << rounds << "\n";
+        double measured = double(tree.bytesRead() + tree.bytesWritten()) / kOps;
+        double payload_model = 2.0 * vault::kSlotsPerBucket * levels * vault::kBlockSize;
+        double physical_model = 2.0 * vault::kSlotsPerBucket * levels * vault::kSlotBytes;
+        std::cout << "   " << std::left << std::setw(8) << levels << std::fixed
+                  << std::setprecision(0) << std::setw(14) << measured << std::setw(14)
+                  << payload_model << std::setw(16) << physical_model << "\n";
+        // The physical encoding is what the store moves; the payload count is
+        // what the paper's tables quote. They must agree exactly.
+        if (std::fabs(measured - physical_model) > 0.5)
+            std::cout << "   MISMATCH against the physical model\n";
     }
-    std::cout << "\n   The measured figure exceeds the model because a slot\n"
-              << "   also carries the key, the leaf field and a fresh nonce;\n"
-              << "   the model counts payload bytes only, as the paper does.\n\n";
+    std::cout << "\n";
 }
 
-void reportRoundTrips() {
-    std::cout << "2. Round trips per command\n\n";
-    vault::OramTree tree(11);
-    vault::Key key = vault::randomKey();
-    vault::Client client(tree, key);
+// Mean local time of one command at a given height, in milliseconds.
+double timeCommand(std::size_t levels, const std::string& what, int ops) {
+    vault::OramTree tree(levels);
+    vault::Client client(tree, fixedKey());
+    Bytes payload = samplePayload();
+    for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i % 20), payload);
+    for (int i = 0; i < 2; ++i) client.mkdir("d" + std::to_string(i));
 
-    vault::Bytes payload(vault::kBlockSize, 0);
-    client.put("a", payload);
-    client.mkdir("d");
-
-    struct Case {
-        const char* name;
-        std::uint64_t trips;
+    auto body = [&](int i) {
+        if (what == "put") client.put("f" + std::to_string(i % 20), payload);
+        else if (what == "get") client.get("f" + std::to_string(i % 20));
+        else if (what == "mkdir") client.mkdir("d" + std::to_string(i % 2));
+        else if (what == "cd") { client.cdRoot(); client.cd("d" + std::to_string(i % 2)); }
     };
-    std::vector<Case> cases;
-
-    auto timed = [&](const char* label, auto&& fn) {
-        std::uint64_t before = tree.roundTrips();
-        fn();
-        cases.push_back({label, tree.roundTrips() - before});
-    };
-
-    timed("put", [&] { client.put("a", payload); });
-    timed("get", [&] { client.get("a"); });
-    client.mkdir("d");
-    timed("cd", [&] { client.cdRoot(); client.cd("d"); });
-    client.cdRoot();
-    timed("cdRoot (cached)", [&] { client.cdRoot(); });
-    timed("delete", [&] { client.del("a"); });
-    client.put("a", payload);
-    timed("ls (local)", [&] { client.ls(); });
-
-    for (const Case& c : cases)
-        std::cout << "   " << std::left << std::setw(20) << c.name << c.trips << "\n";
-    std::cout << "\n   Every file operation is one round trip; ls touches no\n"
-              << "   network at all, and returning to the root is free.\n\n";
-}
-
-void reportStash() {
-    std::cout << "3. Stash occupancy\n\n";
-    std::cout << "   " << std::left << std::setw(8) << "levels" << std::setw(12)
-              << "accesses" << std::setw(10) << "peak" << std::setw(12) << "mean"
-              << std::setw(12) << "bound"
-              << "\n";
-    std::cout << "   " << std::string(52, '-') << "\n";
-
-    for (std::size_t levels : {std::size_t{11}, std::size_t{13}}) {
-        vault::OramTree tree(levels);
-        vault::Key key = vault::randomKey();
-        vault::Client client(tree, key);
-
-        vault::Bytes payload(vault::kBlockSize, 0);
-        const int kFiles = 40;
-        for (int i = 0; i < kFiles; ++i) client.put("f" + std::to_string(i), payload);
-
-        // A cyclic pattern is the worst case for stash occupancy, since it
-        // revisits every block before any of them can drift deeper.
-        const int kOps = 5000;
-        for (int i = 0; i < kOps; ++i) client.get("f" + std::to_string(i % kFiles));
-
-        std::cout << "   " << std::left << std::setw(8) << levels << std::setw(12)
-                  << kOps << std::setw(10) << client.maxStashSeen()
-                  << std::setw(12) << std::fixed << std::setprecision(3)
-                  << client.meanStash() << std::setw(12)
-                  << vault::kStashCapacity << "\n";
-    }
-    std::cout << "\n   Occupancy is far inside the O(lambda) bound; it is\n"
-              << "   independent of block size because every operation moves\n"
-              << "   exactly one path (Section 4.3).\n\n";
+    // Warm-up, so that the measured loop runs in a steady stash state.
+    for (int i = 0; i < 50; ++i) body(i);
+    auto t0 = Clock::now();
+    for (int i = 0; i < ops; ++i) body(i);
+    return msSince(t0) / ops;
 }
 
 void reportLocalTime() {
-    std::cout << "4. Local (CPU-side) time per command\n\n";
-    vault::OramTree tree(9);  // N = 2^8, the paper's prototype scale
-    vault::Key key = vault::randomKey();
-    vault::Client client(tree, key);
-
-    vault::Bytes payload(vault::kBlockSize, 0);
-    for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i), payload);
-    client.mkdir("d1");
-    client.mkdir("d2");
-
+    std::cout << "3. Local time per command at L = 10, 1 KiB blocks (fixed key)\n\n";
     const int kOps = 500;
-
-    auto bench = [&](const char* label, auto&& fn) {
-        auto t0 = Clock::now();
-        for (int i = 0; i < kOps; ++i) fn(i);
-        double ms = msSince(t0) / kOps;
-        std::cout << "   " << std::left << std::setw(10) << label
-                  << std::fixed << std::setprecision(3) << ms << " ms\n";
-    };
-
-    bench("put", [&](int i) { client.put("f" + std::to_string(i % 20), payload); });
-    bench("get", [&](int i) { client.get("f" + std::to_string(i % 20)); });
-    bench("cd", [&](int i) {
-        client.cdRoot();
-        client.cd(i % 2 ? "d1" : "d2");
-    });
-
-    std::cout << "\n   Against an 80 ms cloud round trip, local work is\n"
-              << "   negligible: the design is network-bound, not CPU-bound.\n\n";
+    for (const char* what : {"put", "get", "mkdir", "cd"}) {
+        double ms = timeCommand(10, what, kOps);
+        std::cout << "   " << std::left << std::setw(10) << what << std::fixed
+                  << std::setprecision(3) << ms << " ms\n";
+    }
+    std::cout << "\n   The paper quotes 3.9 ms (put), 2.1 ms (get), 2.1 ms (cd) at\n"
+              << "   this operating point, with mkdir matching put; these are\n"
+              << "   machine-dependent prototype measurements.\n\n";
 }
 
-void reportExtrapolation() {
-    std::cout << "5. Extrapolation to the deployment setting\n\n";
-    // The paper's setting: 1 TB of 1 KB blocks, i.e. N = 2^30 and L = 31.
-    const double Z = vault::kSlotsPerBucket;
-    const double b = vault::kBlockSize;
+void reportHeightScaling() {
+    std::cout << "4. Height scaling and the L = 31 extrapolation (X)\n\n";
+    std::vector<double> xs, ys;
+    std::cout << "   " << std::left << std::setw(8) << "L" << "get (ms)\n";
+    for (std::size_t levels : {std::size_t{9}, std::size_t{10}, std::size_t{11},
+                               std::size_t{12}, std::size_t{13}}) {
+        double ms = timeCommand(levels, "get", 300);
+        xs.push_back(double(levels));
+        ys.push_back(ms);
+        std::cout << "   " << std::left << std::setw(8) << levels << std::fixed
+                  << std::setprecision(3) << ms << "\n";
+    }
+    // Least-squares fit of t = a + b*L: an access walks L buckets, so the local
+    // work is linear in the height.
+    double n = double(xs.size()), sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (std::size_t i = 0; i < xs.size(); ++i) {
+        sx += xs[i]; sy += ys[i]; sxx += xs[i] * xs[i]; sxy += xs[i] * ys[i];
+    }
+    double b = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+    double a = (sy - b * sx) / n;
+    double at31 = a + b * 31.0;
+    std::cout << "\n   fit: t(L) = " << std::fixed << std::setprecision(4) << a
+              << " + " << b << " * L  (ms)\n";
+    std::cout << "   extrapolated t(31) = " << std::setprecision(2) << at31 << " ms\n";
+    std::cout << "   paper's extrapolation: under 15 ms at height 31\n\n";
+}
 
-    // Recursive Path ORAM stores the position map in successively smaller
-    // ORAMs (Section 6.2.1): at N = 2^30 with 1 KB blocks the four trees have
-    // heights L0 = 31, L1 = 23, L2 = 15 and L3 = 6. A logical access reads one
-    // path in each of them.
-    const double L0 = 31, L1 = 23, L2 = 15, L3 = 6;
-    const double vault = 2 * Z * L0 * b;
-    const double path_access = 2 * Z * (L0 + L1 + L2 + L3) * b;
-    // A put or get touches two blocks (the file and the root-directory entry).
-    // Vault caches the root, so it performs one Access; recursive Path ORAM
-    // does not, so it performs two.
-    const double path_operation = 2 * path_access;
-
-    std::cout << "   " << std::left << std::setw(30) << "Vault, per operation"
-              << std::fixed << std::setprecision(0) << vault / 1024
-              << " KB   (1 tree, L0 = 31)\n";
-    std::cout << "   " << std::left << std::setw(30)
-              << "Path ORAM, per Access" << path_access / 1024
-              << " KB   (4 trees, L0+..+L3 = " << std::setprecision(0)
-              << (L0 + L1 + L2 + L3) << ")\n";
-    std::cout << "   " << std::left << std::setw(30)
-              << "Path ORAM, per operation" << path_operation / 1024
-              << " KB   (2 Accesses)\n";
-
-    std::cout << "\n   Saving per Access    : " << std::fixed
-              << std::setprecision(1) << 100.0 * (path_access - vault) / path_access
-              << "%  -- attributable to dropping the position map alone\n";
-    std::cout << "   Saving per operation : "
-              << 100.0 * (path_operation - vault) / path_operation
-              << "%  -- the figure quoted in the paper\n";
-    std::cout << "\n   The gap between the two is the root-directory cache:\n"
-              << "   recursive Path ORAM could cache that one block as well,\n"
-              << "   in which case the like-for-like saving is 58.7%. Section\n"
-              << "   6.2.1 reports both and states which part is specific to\n"
-              << "   Vault.\n\n";
+void reportStash() {
+    std::cout << "5. Stash occupancy under a cyclic pattern\n\n";
+    std::cout << "   " << std::left << std::setw(8) << "L" << std::setw(12)
+              << "accesses" << std::setw(10) << "peak" << std::setw(12) << "mean"
+              << "bound R\n";
+    std::cout << "   " << std::string(50, '-') << "\n";
+    for (std::size_t levels : {std::size_t{11}, std::size_t{13}}) {
+        vault::OramTree tree(levels);
+        vault::Client client(tree, fixedKey());
+        Bytes payload = samplePayload();
+        const int kFiles = 40;
+        for (int i = 0; i < kFiles; ++i) client.put("f" + std::to_string(i), payload);
+        const int kOps = 5000;
+        for (int i = 0; i < kOps; ++i) client.get("f" + std::to_string(i % kFiles));
+        std::cout << "   " << std::left << std::setw(8) << levels << std::setw(12)
+                  << kOps << std::setw(10) << client.maxStashSeen() << std::fixed
+                  << std::setprecision(4) << std::setw(12) << client.meanStash()
+                  << vault::kStashCapacity << "\n";
+    }
+    std::cout << "\n   Resident client state is the stash plus two directory blocks:\n"
+              << "   2 + lambda = " << vault::kResidentBlocks << " blocks = (2+lambda)*s bytes,\n"
+              << "   independent of N. The large-scale cyclic run of Section 3.3 is\n"
+              << "   reproduced by experiments/stash.cpp.\n\n";
 }
 
 }  // namespace
 
 int main() {
-    // Unbuffered, so that an allocation failure still shows how far it got.
     std::cout << std::unitbuf;
-    std::cout << "\nVault benchmark\n";
-    std::cout << "=================\n\n";
+    std::cout << "\nVault prototype benchmark\n";
+    std::cout << "=========================\n";
+    std::cout << "Directory Position Maps for Oblivious RAM -- Section 9, class M\n\n";
+    reportAccesses();
     reportBandwidth();
-    reportRoundTrips();
-    reportStash();
     reportLocalTime();
-    reportExtrapolation();
+    reportHeightScaling();
+    reportStash();
     return 0;
 }

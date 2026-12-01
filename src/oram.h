@@ -3,9 +3,11 @@
 // The server is honest-but-curious and holds nothing but ciphertext. It stores
 // a single full binary tree (Section 3.1) in which every node is a bucket of
 // Z slots, and each slot holds one encrypted (key, value, leaf) triple under a
-// nonce. There is no position map anywhere: the client computes each block's
-// leaf deterministically, so an access is one path read followed by one path
-// write -- exactly one round trip.
+// nonce. There is no global or recursive position map anywhere: a directory
+// block is the position map of its own entries, and the client derives each
+// block's leaf identifier from the entry's counter. An access reads one path
+// and writes the same path back, so the server view over a session is t paths
+// over a tree of height L: the pair (L, t).
 //
 // The tree is kept in memory here so that the prototype can be built and
 // measured without a network; the cost accounting below is what the paper's
@@ -15,6 +17,7 @@
 
 #include "params.h"
 
+#include <functional>
 #include <random>
 #include <vector>
 
@@ -25,10 +28,11 @@ namespace vault {
 struct Slot {
     std::array<unsigned char, kSlotBytes> bytes{};
 
-    // A slot that has never been written is all zeros. Real slots always carry
-    // a freshly drawn nonce, so an all-zero slot is distinguishable from any
-    // slot the client has actually written -- the server starts in this state,
-    // and treating it as ciphertext would decrypt to meaningless bytes.
+    // A slot that has never been written is all zeros. Initialization fills
+    // every slot with a freshly encrypted dummy, so a correctly initialised
+    // store contains no such slot; the check remains as a tolerance for a
+    // backend that was never initialised, and treating it as ciphertext would
+    // decrypt to meaningless bytes.
     bool isEmpty() const {
         for (unsigned char b : bytes)
             if (b != 0) return false;
@@ -83,10 +87,20 @@ public:
         return dist(rng);
     }
 
-    // Reads the whole path to `leaf`: one round trip.
+    // Section 3: the tree is pre-allocated at its full capacity and
+    // initialization fills every slot with a freshly encrypted dummy, so no
+    // slot is ever distinguishable as "never written". `makeDummy` is the
+    // client's encryption of a padding block for a given leaf.
+    virtual void initializeTree(const std::function<Slot(Leaf)>& makeDummy) = 0;
+
+    // Reads the whole path to `leaf`: the first half of one ORAM access.
     virtual std::vector<Slot> readPath(Leaf leaf) = 0;
 
-    // Writes the whole path to `leaf` back: the same round trip.
+    // Writes the whole path to `leaf` back: the second half of the same
+    // access. Read and write-back are two request-response exchanges on a
+    // synchronous object store; the protocol counts the pair as one ORAM
+    // access, and Section 9.5 reports read-visible and durable latency
+    // separately.
     virtual void writePath(Leaf leaf, const std::vector<Slot>& slots) = 0;
 
     // --- cost accounting -------------------------------------------------
@@ -114,8 +128,10 @@ class OramTree : public PathStore {
 public:
     // `levels` is L, the number of buckets on a path. The tree therefore has
     // N = 2^(L-1) leaves. The paper's deployment setting is N = 2^30 blocks at
-    // 1 KB, i.e. L = 31; prototypes use far smaller trees.
+    // 1 KiB, i.e. L = 31; prototypes use far smaller trees.
     explicit OramTree(std::size_t levels);
+
+    void initializeTree(const std::function<Slot(Leaf)>& makeDummy) override;
 
     std::size_t numNodes() const { return nodes_.size(); }
 

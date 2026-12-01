@@ -1,0 +1,22 @@
+Vault correctness tests
+=========================
+
+[1] AES-128 against the FIPS 197 vector
+    ciphertext = 69c4e0d86a7b0430d8cdb78070b4c55a
+[2] BLAKE2b against the RFC 7693 vector
+    blake2b("abc") = ba80a53f981c4d0d6a2797b69f12f6e9...
+[3] put / get
+[4] delete, revive, and counter continuation
+[5] mkdir / cd / ls and navigation cost
+[6] randomised workload against a reference model
+    33 live files verified; 343 accesses, peak stash 1
+[7] stash stays well inside the O(lambda) bound
+    peak stash = 4, mean = 0.0138158 (bound = 128)
+[8] every command is one ORAM access
+[9] persistent high-water mark and 63-bit counters
+[10] initialization fills every slot with an encrypted dummy
+    576 slots inspected, 0 empty
+[11] directory capacity F = 85 and slot recycling
+[12] one access reads and writes back a single path
+
+All checks passed.

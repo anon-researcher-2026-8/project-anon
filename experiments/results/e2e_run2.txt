@@ -1,0 +1,51 @@
+
+Vault end-to-end experiment (Section 9.5)
+=========================================
+
+Object store: http://127.0.0.1:8099
+Tree: L = 9, N = 256 leaves, s = 1024 B, slot = 1112 B
+
+1. 200 put/get pairs = 400 ORAM accesses over HTTP/1.1
+
+   put failures                            0 / 200
+   get failures                            0 / 200
+   wall time per access                    1.647 ms
+     path read (GET)                       0.203 ms
+     awaited write-back (PUT)              0.235 ms
+     server processing                     0.034 ms
+     local work (remainder)                1.175 ms
+   ORAM accesses per command               1.00
+   physical bytes per access               80064 B
+     model 2*Z*L*slot                      80064 B
+     payload model 2*Z*L*s                 73728 B
+
+2. Cost of a dependent accesses (the recursive baseline's shape)
+
+   a         measured (ms)     predicted a*(read+write)
+   ------------------------------------------------------------------------
+   1         0.269             0.439
+   2         0.420             0.877
+   3         0.561             1.316
+   4         0.715             1.755
+
+3. Cloud-storage round-trip times (median of 25 warm-TLS probes)
+
+   Aliyun OSS, Hangzhou                26.2       ms  (25 probes)
+   Tencent COS, Guangzhou              48.2       ms  (25 probes)
+   AWS S3, ap-northeast-1 (Tokyo)      975.6      ms  (25 probes)
+   AWS S3, us-east-1 (N. Virginia)     1203.7     ms  (25 probes)
+
+4. Network-only latency: read-visible (2a-1)*r, durable 2a*r
+   Vault hot: a = 1 (navigation amortised separately); recursive
+   Path ORAM at the four-tree capacity point: a = 4.
+
+   endpoint                            r         V-read      V-durable   P-read      P-durable
+   ------------------------------------------------------------------------
+   Aliyun OSS, Hangzhou                26.2      26.2        52.4        183.4       209.6
+   Tencent COS, Guangzhou              48.2      48.2        96.3        337.1       385.3
+   AWS S3, ap-northeast-1 (Tokyo)      975.6     975.6       1951.3      6829.5      7805.1
+   AWS S3, us-east-1 (N. Virginia)     1203.7    1203.7      2407.5      8426.2      9630.0
+
+   Local work and bandwidth-dependent transmission must be added
+   for a deployment-specific total; the table is network-only.
+

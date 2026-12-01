@@ -1,0 +1,60 @@
+
+Vault prototype benchmark
+=========================
+Directory Position Maps for Oblivious RAM -- Section 9, class M
+
+1. ORAM accesses per command (one path read + its write-back)
+
+   put                       1
+   get                       1
+   mkdir                     1
+   cd (one level)            1
+   cdRoot (root cached)      0
+   delete                    1
+   ls (local)                0
+
+2. Bandwidth per ORAM access
+   Z = 4, s = 1024 B, slot encoding = 1112 B
+
+   L       measured B    2*Z*L*s       2*Z*L*slot      
+   ----------------------------------------------------
+   9       80064         73728         80064           
+   11      97856         90112         97856           
+   13      115648        106496        115648          
+
+3. Local time per command at L = 10, 1 KiB blocks (fixed key)
+
+   put       1.093 ms
+   get       1.145 ms
+   mkdir     1.141 ms
+   cd        0.854 ms
+
+   The paper quotes 3.9 ms (put), 2.1 ms (get), 2.1 ms (cd) at
+   this operating point, with mkdir matching put; these are
+   machine-dependent prototype measurements.
+
+4. Height scaling and the L = 31 extrapolation (X)
+
+   L       get (ms)
+   9       1.122
+   10      1.132
+   11      1.378
+   12      1.452
+   13      1.581
+
+   fit: t(L) = -0.0273 + 0.1237 * L  (ms)
+   extrapolated t(31) = 3.81 ms
+   paper's extrapolation: under 15 ms at height 31
+
+5. Stash occupancy under a cyclic pattern
+
+   L       accesses    peak      mean        bound R
+   --------------------------------------------------
+   11      5000        3         0.0113      128
+   13      5000        4         0.0230      128
+
+   Resident client state is the stash plus two directory blocks:
+   2 + lambda = 130 blocks = (2+lambda)*s bytes,
+   independent of N. The large-scale cyclic run of Section 3.3 is
+   reproduced by experiments/stash.cpp.
+

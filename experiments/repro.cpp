@@ -1,6 +1,7 @@
-// Reproduce the e2e access pattern against the in-memory tree (no network),
-// to isolate whether the 195/200 get-failure is a client-logic bug or a
-// server/network bug.
+// Reproduce the end-to-end access pattern against the in-memory tree (no
+// network): 20 warm-up puts followed by 200 put/get pairs, reporting failures
+// and stash occupancy. Comparing this driver with repro2.cpp separates client
+// logic from transport, since both drive exactly the same Client code.
 #include "../src/crypto.h"
 #include "../src/oram.h"
 #include "../src/vault.h"

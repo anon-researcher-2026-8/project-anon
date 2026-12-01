@@ -1,4 +1,4 @@
-﻿// Vault -- interactive shell for the six oblivious commands.
+// Vault -- interactive shell for the six oblivious commands.
 //
 // Usage:
 //   shell.exe              start with a fresh in-memory tree (L=12)
@@ -6,11 +6,11 @@
 //
 // Commands:
 //   cd <dir>               enter a subdirectory; cd / returns to root
-//   ls                     list current directory (local, 0 RT)
-//   mkdir <name>           create a subdirectory (1 RT)
-//   put <name> <text>      create or overwrite a file (1 RT)
-//   get <name>             print file contents (1 RT)
-//   delete <name>          delete a file or directory (1 RT)
+//   ls                     list working directory (local, 0 ORAM accesses)
+//   mkdir <name>           create a subdirectory (1 access)
+//   put <name> <text>      create or overwrite a secret (1 access)
+//   get <name>             print secret contents (1 access)
+//   delete <name>          delete a secret (1 access)
 //   status                 print client state and counters
 //   help                   print this help
 //   quit | exit            leave the shell
@@ -59,19 +59,22 @@ std::string payloadToText(const vault::Bytes& payload) {
 
 void printHelp() {
     std::cout <<
-        "Vault shell -- six oblivious commands (Section 4.4)\n"
+        "Vault shell -- six oblivious commands (Section 6)\n"
         "\n"
         "  cd <dir>        enter subdirectory; cd / = root; cd .. = up\n"
-        "  ls              list current directory (local, 0 RT)\n"
-        "  mkdir <name>    create a subdirectory (1 RT)\n"
-        "  put <name> <text>   create/overwrite a file (1 RT)\n"
-        "  get <name>      print file contents (1 RT)\n"
-        "  delete <name>   delete a file or directory (1 RT)\n"
+        "  ls              list working directory (local, 0 accesses)\n"
+        "  mkdir <name>    create a subdirectory (1 access)\n"
+        "  put <name> <text>   create/overwrite a secret (1 access)\n"
+        "  get <name>      print secret contents (1 access)\n"
+        "  delete <name>   delete a secret (1 access)\n"
         "  status          show client state and counters\n"
         "  help            show this message\n"
         "  quit | exit     leave the shell\n"
         "\n"
-        "Every command except ls and cd / costs one round trip per level.\n";
+        "One access = one path read plus the write-back of that same path.\n"
+        "cd costs one access per level; cd / and ls are served locally.\n"
+        "Deleting a directory is refused: recursive deletion of a nonempty\n"
+        "directory is outside the six-command interface.\n";
 }
 
 void printStatus(const vault::Client& client, const vault::PathStore& store) {
@@ -80,7 +83,11 @@ void printStatus(const vault::Client& client, const vault::PathStore& store) {
     std::cout << "  peak stash:   " << client.maxStashSeen() << " blocks\n";
     std::cout << "  mean stash:   " << client.meanStash() << " blocks\n";
     std::cout << "  accesses:     " << client.accesses() << "\n";
-    std::cout << "  round trips:  " << store.roundTrips() << "\n";
+    std::cout << "  ORAM accesses: " << store.roundTrips() << "\n";
+    std::cout << "  high-water mark: " << client.highWaterMark() << "\n";
+    std::cout << "  resident blocks: " << client.residentBlocks()
+              << " (stash + 2 directory blocks; bound 2+lambda = "
+              << vault::kResidentBlocks << ")\n";
     std::cout << "  bytes read:   " << store.bytesRead() << "\n";
     std::cout << "  bytes written:" << store.bytesWritten() << "\n";
 }

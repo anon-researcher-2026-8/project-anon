@@ -8,11 +8,15 @@
 // agree after each step.
 //
 // The tree is small (L = 9, i.e. 256 leaves) because the point is correctness,
-// not scale; bench.cpp measures cost.
+// not scale; bench.cpp measures cost. A recording tree additionally logs the
+// leaf of every path read and write, so the tests assert the two properties the
+// construction rests on: one access reads and writes a single path, and a
+// revived name never reuses the leaf identifier its deletion was served from.
 
 #include "../src/crypto.h"
 #include "../src/vault.h"
 
+#include <cstdio>
 #include <iostream>
 #include <map>
 #include <random>
@@ -29,6 +33,22 @@ void check(bool cond, const std::string& what, int line) {
 }
 
 #define CHECK(cond) check((cond), #cond, __LINE__)
+
+// Records the path of every access, for the protocol-shape assertions.
+struct RecordingTree : vault::OramTree {
+    using OramTree::OramTree;
+    std::vector<vault::Leaf> reads;
+    std::vector<vault::Leaf> writes;
+
+    std::vector<vault::Slot> readPath(vault::Leaf leaf) override {
+        reads.push_back(leaf);
+        return OramTree::readPath(leaf);
+    }
+    void writePath(vault::Leaf leaf, const std::vector<vault::Slot>& slots) override {
+        writes.push_back(leaf);
+        OramTree::writePath(leaf, slots);
+    }
+};
 
 std::string toHex(const vault::Bytes& b) {
     static const char* digits = "0123456789abcdef";
@@ -105,7 +125,7 @@ void testBlake2bVector() {
 // ---------------------------------------------------------------------------
 
 void testRoundTrip() {
-    std::cout << "[3] put / get round trip\n";
+    std::cout << "[3] put / get\n";
     vault::OramTree tree(9);
     vault::Key key = vault::randomKey();
     vault::Client client(tree, key);
@@ -132,7 +152,7 @@ void testRoundTrip() {
 
 void testDeleteAndRevive() {
     std::cout << "[4] delete, revive, and counter continuation\n";
-    vault::OramTree tree(9);
+    RecordingTree tree(9);
     vault::Key key = vault::randomKey();
     vault::Client client(tree, key);
 
@@ -143,14 +163,165 @@ void testDeleteAndRevive() {
     CHECK(client.ls().size() == 1);
     CHECK(client.del("f"));
     CHECK(client.ls().empty());
+    CHECK(client.isDeleted("f"));
     CHECK(!client.get("f").has_value());
 
-    // Re-creating the same name must succeed and must serve the new content.
+    // The deletion retained the counter, and was served from hash(K||fname||c).
+    auto c_del = client.counterOf("f");
+    CHECK(c_del.has_value());
+    CHECK(!tree.reads.empty());
+    CHECK(tree.reads.back() == client.computeLeaf("/f", *c_del));
+
+    // Re-creating the same name advances the retained counter once before the
+    // first access, so the revival is served from c_del + 1 rather than from
+    // the deletion's own leaf identifier.
     vault::Bytes payload2(vault::kBlockSize, 0);
     payload2[0] = 'y';
     CHECK(client.put("f", payload2));
+    CHECK(tree.reads.back() == client.computeLeaf("/f", *c_del + 1));
+    CHECK(tree.reads.back() != tree.reads[tree.reads.size() - 2] ||
+          client.computeLeaf("/f", *c_del + 1) != client.computeLeaf("/f", *c_del));
     auto got = client.get("f");
     CHECK(got.has_value() && *got == payload2);
+}
+
+void testHighWaterMark() {
+    std::cout << "[9] persistent high-water mark and 63-bit counters\n";
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
+
+    vault::Bytes payload(vault::kBlockSize, 0);
+    CHECK(client.highWaterMark() == 0);
+    CHECK(client.put("a", payload));
+    auto ca = client.counterOf("a");
+    CHECK(ca.has_value() && *ca == 2);   // allocated at 1, advanced to 2
+    CHECK(client.highWaterMark() == 2);
+    CHECK(client.put("b", payload));
+    auto cb = client.counterOf("b");
+    // Every allocation and every non-delete access moves the mark, so the
+    // second name is allocated strictly above everything issued so far.
+    CHECK(cb.has_value() && *cb == 4);
+    CHECK(client.highWaterMark() == 4);
+
+    // A deletion retains its counter and does not advance the mark.
+    CHECK(client.del("a"));
+    CHECK(client.counterOf("a") == ca);
+    CHECK(client.highWaterMark() == 4);
+
+    // The 63-bit field survives the packed directory encoding without loss,
+    // and the deleted flag is independent of the counter bits.
+    vault::DirEntry e;
+    e.name = vault::encodeName("wide", false);
+    const vault::Counter big = (vault::Counter{1} << 62) + 12345;
+    e.setCounter(big);
+    e.setDeleted(true);
+    CHECK(e.counter() == big);
+    CHECK(e.isDeleted());
+    e.setDeleted(false);
+    CHECK(e.counter() == big && !e.isDeleted());
+
+    vault::Block dir;
+    dir.dummy = false;
+    dir.fname = "/";
+    vault::encodeDirectory(dir, {e});
+    auto back = vault::decodeDirectory(dir);
+    CHECK(back.size() == 1);
+    if (back.size() == 1) CHECK(back[0].counter() == big);
+    CHECK(vault::kCounterBits == 63);
+    CHECK(vault::kEntrySize == 12);
+    CHECK(vault::kDirFanout == 85);
+    CHECK(vault::kStashCapacity == 128);
+    CHECK(vault::kResidentBlocks == 130);
+}
+
+void testInitialization() {
+    std::cout << "[10] initialization fills every slot with an encrypted dummy\n";
+    vault::OramTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
+    // After construction no slot may remain in the all-zero "never written"
+    // state: the initial server view is already uniform ciphertext.
+    std::size_t empty = 0, total = 0;
+    for (vault::Leaf leaf = 0; leaf < tree.numLeaves(); leaf += 17) {
+        for (const auto& s : tree.readPath(leaf)) {
+            ++total;
+            if (s.isEmpty()) ++empty;
+        }
+    }
+    std::cout << "    " << total << " slots inspected, " << empty << " empty\n";
+    CHECK(total > 0);
+    CHECK(empty == 0);
+}
+
+void testDirectoryFanout() {
+    std::cout << "[11] directory capacity F = 85 and slot recycling\n";
+    vault::OramTree tree(11);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
+
+    vault::Bytes payload(vault::kBlockSize, 0);
+    // Names are four-character handles: f000 .. f084 are F = 85 live entries.
+    for (int i = 0; i < 85; ++i) {
+        char name[8];
+        std::snprintf(name, sizeof(name), "f%03d", i);
+        CHECK(client.put(name, payload));
+    }
+    CHECK(client.ls().size() == 85);
+    // The next entry overflows the single directory block.
+    CHECK(!client.put("f085", payload));
+
+    // Deleting one entry frees a slot, and recycling it allocates the new name
+    // above the high-water mark rather than reusing the old counter.
+    CHECK(client.del("f000"));
+    auto mark_before = client.highWaterMark();
+    CHECK(client.put("g001", payload));
+    auto recycled = client.counterOf("g001");
+    CHECK(recycled.has_value());
+    CHECK(client.highWaterMark() > mark_before);
+    auto again = client.get("g001");
+    CHECK(again.has_value() && *again == payload);
+
+    // Deleting a subdirectory is outside the six-command interface. A slot is
+    // freed first, since the directory still holds its full F entries.
+    CHECK(!client.del("g002"));
+    CHECK(client.del("g001"));
+    CHECK(client.mkdir("sub"));
+    CHECK(!client.del("sub"));
+    CHECK(client.ls().size() == 85);
+}
+
+void testOnePathPerAccess() {
+    std::cout << "[12] one access reads and writes back a single path\n";
+    RecordingTree tree(9);
+    vault::Key key = vault::randomKey();
+    vault::Client client(tree, key);
+
+    vault::Bytes payload(vault::kBlockSize, 0);
+    CHECK(client.put("a", payload));
+    client.mkdir("d");
+
+    auto checkOne = [&](const char* label, auto&& fn) {
+        std::size_t r0 = tree.reads.size(), w0 = tree.writes.size();
+        fn();
+        CHECK(tree.reads.size() == r0 + 1);
+        CHECK(tree.writes.size() == w0 + 1);
+        // The write-back goes to the path just read: the new leaf identifier
+        // derived during the access selects no path for this access.
+        CHECK(tree.reads.back() == tree.writes.back());
+        (void)label;
+    };
+    checkOne("put", [&] { client.put("a", payload); });
+    checkOne("get", [&] { client.get("a"); });
+    checkOne("delete", [&] { client.del("a"); });
+    checkOne("cd", [&] { client.cd("d"); });
+
+    // ls is local and cdRoot is served from the cached root block.
+    std::size_t r0 = tree.reads.size();
+    client.ls();
+    client.cdRoot();
+    client.cdRoot();
+    CHECK(tree.reads.size() == r0);
 }
 
 void testDirectories() {
@@ -265,7 +436,7 @@ void testStaysWithinBound() {
 }
 
 void testSingleRoundTrip() {
-    std::cout << "[8] every file operation is one round trip\n";
+    std::cout << "[8] every command is one ORAM access\n";
     vault::OramTree tree(9);
     vault::Key key = vault::randomKey();
     vault::Client client(tree, key);
@@ -273,8 +444,7 @@ void testSingleRoundTrip() {
     vault::Bytes payload(vault::kBlockSize, 0);
     CHECK(client.put("a", payload));
 
-    // Each access is one path read and one path write, which the server counts
-    // as a single round trip.
+    // Each access is one path read plus the write-back of that same path.
     std::uint64_t before = tree.roundTrips();
     client.get("a");
     CHECK(tree.roundTrips() == before + 1);
@@ -302,6 +472,10 @@ int main() {
     testRandomWorkload();
     testStaysWithinBound();
     testSingleRoundTrip();
+    testHighWaterMark();
+    testInitialization();
+    testDirectoryFanout();
+    testOnePathPerAccess();
 
     std::cout << "\n";
     if (g_failures == 0) {

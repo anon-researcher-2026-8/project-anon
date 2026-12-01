@@ -1,0 +1,15 @@
+
+  5M ops: mean 0.0338634, peak 15  (18.7923 s)
+  10M ops: mean 0.033714, peak 15  (37.9839 s)
+  15M ops: mean 0.03454, peak 17  (57.5964 s)
+  20M ops: mean 0.0340722, peak 17  (77.1479 s)
+  25M ops: mean 0.0340684, peak 22  (96.9917 s)
+  30M ops: mean 0.0344699, peak 25  (116.484 s)
+  35M ops: mean 0.0345156, peak 25  (137.129 s)
+  40M ops: mean 0.0344376, peak 25  (157.163 s)
+  45M ops: mean 0.0343476, peak 25  (177.454 s)
+  50M ops: mean 0.0342722, peak 25  (197.574 s)
+
+  RESULT: mean stash = 0.0342722 blocks, maximum = 25 blocks
+  Section 3.3 reports mean 0.04 and maximum 41 at height 26 over 5*10^7 ops
+  stash bound R = lambda = 128, overflow probability 2^-128 (A4)

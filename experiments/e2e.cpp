@@ -1,37 +1,49 @@
-// Vault -- end-to-end experiment against a real object-store protocol.
+// Vault -- end-to-end experiment over a real object-store protocol (Section 9.5).
 //
-// What this measures, and why:
+// The paper's latency accounting has two ingredients, and both are measured
+// here rather than assumed:
 //
-// The paper's central latency claim is that a file operation completes in one
-// round trip, so that at a cloud round trip of R the operation costs about R
-// rather than the 4R..31R of a recursive scheme. The earlier evaluation derived
-// that from an assumed R of 80 ms. This experiment replaces the assumption with
-// measurement, in two parts.
+//   (1) A loopback object store (storage_server.py) driven by the same client
+//       code as the in-memory prototype, over HTTP/1.1 path GET and
+//       acknowledged path PUT requests. 200 put/get pairs make 400 ORAM
+//       accesses. Wall time per access is decomposed into the path read, the
+//       awaited write-back, the server-reported processing, and the remaining
+//       local work.
 //
-//   (1) A real object-store server (storage_server.py) on this machine, reached
-//       over HTTP with the same client code as the prototype, so that the
-//       non-network cost -- encryption, serialisation, eviction, HTTP framing,
-//       server-side store -- is measured rather than modelled.
+//   (2) Median round-trip times to live cloud-storage endpoints, measured over
+//       one warm TLS connection per endpoint. An endpoint that cannot be
+//       reached is reported as unreachable instead of being filled in with a
+//       remembered number.
 //
-//   (2) Real wide-area round-trip times, measured separately against live
-//       cloud-storage endpoints. The two are then combined: the network term
-//       comes from the live measurement, everything else from part (1).
+// The two combine into the paper's network-only terms: for a dependent
+// accesses at RTT r, read-visible network time is (2a-1)*r and durable
+// completion is 2a*r. Hot Vault has a = 1 for the block, with the navigation of
+// entering its directory amortised separately; recursive Path ORAM at the
+// four-tree capacity point has a = 4. Local work and bandwidth-dependent
+// transmission are additional and are not folded into that table.
 //
-// A side question is also settled here. "One round trip" means the client
-// sends a read and follows it with a write-back. Whether that costs one or two
-// network round trips depends on whether the write-back is awaited, so both
-// are measured and reported separately.
+// Physical traffic follows 2*Z*L slot encodings of kSlotBytes each, while the
+// paper's bandwidth tables count 2*Z*L*s payload bytes; the two are printed
+// separately below.
 
 #include "../src/crypto.h"
 #include "../src/vault.h"
 #include "remote_store.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winhttp.h>
+#pragma comment(lib, "winhttp.lib")
 
 namespace {
 
@@ -39,30 +51,71 @@ using Clock = std::chrono::steady_clock;
 using vault::Bytes;
 using vault::Key;
 using vault::Leaf;
-using vault::Slot;
 
 double msBetween(Clock::time_point a, Clock::time_point b) {
     return std::chrono::duration<double, std::milli>(b - a).count();
 }
 
-// Round-trip times measured against live cloud-storage endpoints. Each figure
-// is the median of 25 requests issued over one warm TLS connection, which is
-// the steady-state cost of a single round trip.
+Key fixedKey() {
+    Key k{};
+    for (std::size_t i = 0; i < k.size(); ++i) k[i] = static_cast<unsigned char>(i * 7 + 1);
+    return k;
+}
+
 struct CloudEndpoint {
     const char* label;
-    double rtt_ms;
+    const wchar_t* host;
 };
 
 const CloudEndpoint kEndpoints[] = {
-    {"Aliyun OSS, Hangzhou (same country, near)", 34.1},
-    {"Tencent COS, Guangzhou (same country)", 56.5},
-    {"AWS S3, ap-northeast-1 (Tokyo)", 109.4},
-    {"AWS S3, us-east-1 (N. Virginia)", 274.9},
+    {"Aliyun OSS, Hangzhou", L"oss-cn-hangzhou.aliyuncs.com"},
+    {"Tencent COS, Guangzhou", L"cos.ap-guangzhou.myqcloud.com"},
+    {"AWS S3, ap-northeast-1 (Tokyo)", L"s3.ap-northeast-1.amazonaws.com"},
+    {"AWS S3, us-east-1 (N. Virginia)", L"s3.us-east-1.amazonaws.com"},
 };
 
-void printRule() {
-    std::cout << "   " << std::string(66, '-') << "\n";
+// Median of `probes` HTTPS requests over one warm connection. The response
+// status is irrelevant -- an anonymous request to a bucket root is answered
+// with an error document, and that answer is exactly one round trip.
+double measureRtt(const wchar_t* host, int probes, std::string& note) {
+    HINTERNET session = WinHttpOpen(L"Vault-RTT/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) { note = "WinHttpOpen failed"; return -1.0; }
+    // Short timeouts: an unreachable endpoint must not stall the experiment.
+    WinHttpSetTimeouts(session, 4000, 4000, 4000, 4000);
+    HINTERNET conn = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    if (!conn) { note = "connect failed"; WinHttpCloseHandle(session); return -1.0; }
+
+    std::vector<double> samples;
+    for (int i = 0; i < probes; ++i) {
+        HINTERNET req = WinHttpOpenRequest(conn, L"GET", L"/", nullptr,
+                                           WINHTTP_NO_REFERER,
+                                           WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                           WINHTTP_FLAG_SECURE);
+        if (!req) break;
+        auto t0 = Clock::now();
+        BOOL ok = WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                     WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+        if (ok) ok = WinHttpReceiveResponse(req, nullptr);
+        if (ok) {
+            // Drain the (small) error document so the connection stays usable.
+            unsigned char buf[4096];
+            DWORD got = 0;
+            while (WinHttpReadData(req, buf, sizeof(buf), &got) && got > 0) {}
+            samples.push_back(msBetween(t0, Clock::now()));
+        }
+        WinHttpCloseHandle(req);
+        if (!ok) { note = "request failed"; break; }
+    }
+    WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    if (samples.empty()) return -1.0;
+    std::sort(samples.begin(), samples.end());
+    note = std::to_string(samples.size()) + " probes";
+    return samples[samples.size() / 2];
 }
+
+void printRule() { std::cout << "   " << std::string(72, '-') << "\n"; }
 
 }  // namespace
 
@@ -70,58 +123,48 @@ int main(int argc, char** argv) {
     std::cout << std::unitbuf;
     const std::string host = (argc > 1) ? argv[1] : "127.0.0.1";
     const int port = (argc > 2) ? std::atoi(argv[2]) : 8099;
+    const bool probe_cloud = (argc > 3) && std::string(argv[3]) == "--rtt";
     const std::size_t levels = 9;   // N = 2^8 leaves, the prototype scale
     const int kOps = 200;
 
-    std::cout << "\nVault end-to-end experiment\n";
-    std::cout << "=============================\n\n";
+    std::cout << "\nVault end-to-end experiment (Section 9.5)\n";
+    std::cout << "=========================================\n\n";
     std::cout << "Object store: http://" << host << ":" << port << "\n";
     std::cout << "Tree: L = " << levels << ", N = " << (1u << (levels - 1))
-              << " leaves, block = " << vault::kBlockSize << " B\n\n";
+              << " leaves, s = " << vault::kBlockSize << " B, slot = "
+              << vault::kSlotBytes << " B\n\n";
 
     vault::experiment::RemoteStore store(levels, host, port);
     store.clear();
-
-    Key key = vault::randomKey();
-    vault::Client client(store, key);
+    vault::Client client(store, fixedKey());
 
     // ---------------------------------------------------------------------
-    // 1. End-to-end file operations over HTTP
+    // 1. End-to-end commands over HTTP
     // ---------------------------------------------------------------------
-    std::cout << "1. End-to-end file operations over HTTP\n\n";
+    std::cout << "1. " << kOps << " put/get pairs = " << 2 * kOps
+              << " ORAM accesses over HTTP/1.1\n\n";
 
     Bytes payload(vault::kBlockSize, 0);
-    for (std::size_t i = 0; i < 16; ++i)
-        payload[i] = static_cast<unsigned char>(i);
+    for (std::size_t i = 0; i < 16; ++i) payload[i] = static_cast<unsigned char>(i);
 
-    // Warm up: fill the tree and let the store reach a steady state.
+    // Warm-up after tree initialization, so the measured phase is steady state.
     for (int i = 0; i < 20; ++i) client.put("f" + std::to_string(i), payload);
-
-    store.resetCounters();
-    double cpu_total = 0.0;
+    store.resetAccounting();
 
     int put_failures = 0, get_failures = 0;
     std::string first_error;
     auto t_start = Clock::now();
     for (int i = 0; i < kOps; ++i) {
         std::string name = "f" + std::to_string(i % 20);
-        auto t0 = Clock::now();
         if (!client.put(name, payload)) {
             ++put_failures;
             if (first_error.empty()) first_error = "put: " + client.lastError();
         }
-        auto t1 = Clock::now();
         if (!client.get(name)) {
             ++get_failures;
             if (first_error.empty()) first_error = "get: " + client.lastError();
         }
-        auto t2 = Clock::now();
-        cpu_total += msBetween(t0, t2);
     }
-    std::cout << "   [diag] put failures = " << put_failures << "/"
-              << kOps << ", get failures = " << get_failures << "/" << kOps
-              << (first_error.empty() ? "" : ("  first: " + first_error))
-              << "\n\n";
     double wall_total = msBetween(t_start, Clock::now());
 
     const int total_accesses = 2 * kOps;
@@ -129,106 +172,101 @@ int main(int argc, char** argv) {
     double read_ms = store.readClientMs() / total_accesses;
     double write_ms = store.writeClientMs() / total_accesses;
     double server_ms = store.serverMs() / total_accesses;
-    double bytes_per_access =
-        double(store.bytesRead() + store.bytesWritten()) / total_accesses;
+    double local_ms = ms_per_access - (read_ms + write_ms + server_ms);
+    double physical = double(store.bytesRead() + store.bytesWritten()) / total_accesses;
 
-    std::cout << "   " << std::left << std::setw(38) << "accesses performed"
-              << total_accesses << "\n";
-    std::cout << "   " << std::left << std::setw(38) << "wall time per access"
+    std::cout << "   " << std::left << std::setw(40) << "put failures" << put_failures
+              << " / " << kOps << "\n";
+    std::cout << "   " << std::left << std::setw(40) << "get failures" << get_failures
+              << " / " << kOps << "\n";
+    if (!first_error.empty()) std::cout << "   first error: " << first_error << "\n";
+    std::cout << "   " << std::left << std::setw(40) << "wall time per access"
               << std::fixed << std::setprecision(3) << ms_per_access << " ms\n";
-    std::cout << "   " << std::left << std::setw(38) << "  of which path read (GET)"
+    std::cout << "   " << std::left << std::setw(40) << "  path read (GET)"
               << read_ms << " ms\n";
-    std::cout << "   " << std::left << std::setw(38) << "  of which write-back (PUT)"
+    std::cout << "   " << std::left << std::setw(40) << "  awaited write-back (PUT)"
               << write_ms << " ms\n";
-    std::cout << "   " << std::left << std::setw(38)
-              << "  server-reported processing" << server_ms << " ms\n";
-    std::cout << "   " << std::left << std::setw(38) << "bytes moved per access"
-              << std::setprecision(0) << bytes_per_access << " B\n";
-    std::cout << "   " << std::left << std::setw(38) << "round trips per access"
-              << std::setprecision(2)
-              << double(store.roundTrips()) / total_accesses << "\n";
-
-    // The non-network part: everything that is not the server's own work and
-    // not the wire. This is the term that survives into the wide-area estimate.
-    double non_network = ms_per_access - server_ms;
-    std::cout << "\n   Non-network cost per access (client work + framing + local\n"
-              << "   transfer): " << std::setprecision(3) << non_network
-              << " ms\n\n";
+    std::cout << "   " << std::left << std::setw(40) << "  server processing"
+              << server_ms << " ms\n";
+    std::cout << "   " << std::left << std::setw(40) << "  local work (remainder)"
+              << local_ms << " ms\n";
+    std::cout << "   " << std::left << std::setw(40) << "ORAM accesses per command"
+              << std::setprecision(2) << double(store.roundTrips()) / total_accesses << "\n";
+    std::cout << "   " << std::left << std::setw(40) << "physical bytes per access"
+              << std::setprecision(0) << physical << " B\n";
+    std::cout << "   " << std::left << std::setw(40) << "  model 2*Z*L*slot"
+              << 2 * vault::kSlotsPerBucket * levels * vault::kSlotBytes << " B\n";
+    std::cout << "   " << std::left << std::setw(40) << "  payload model 2*Z*L*s"
+              << 2 * vault::kSlotsPerBucket * levels * vault::kBlockSize << " B\n\n";
 
     // ---------------------------------------------------------------------
-    // 2. One round trip or two?
+    // 2. Dependent accesses cost a linear number of request-response pairs
     // ---------------------------------------------------------------------
-    std::cout << "2. Does the write-back cost a second round trip?\n\n";
-    std::cout << "   An access sends a read and follows it with a write-back.\n"
-              << "   Awaited, that is two request-response exchanges; the paper\n"
-              << "   counts the pair as one round trip. Both readings are given.\n\n";
-    std::cout << "   " << std::left << std::setw(38) << "awaited write-back (measured)"
-              << std::fixed << std::setprecision(3) << (read_ms + write_ms)
-              << " ms\n";
-    std::cout << "   " << std::left << std::setw(38)
-              << "read only (write-back pipelined)" << read_ms << " ms\n\n";
-
-    // ---------------------------------------------------------------------
-    // 3. Sequential cost of the multi-round alternative
-    // ---------------------------------------------------------------------
-    std::cout << "3. Cost of sequential rounds (recursive Path ORAM)\n\n";
-    // Recursive Path ORAM walks one path in each of four trees, one after
-    // another: the position map must be resolved before the data path is known.
-    // We measure the shape of that cost directly by issuing k sequential
-    // request-response pairs over the same connection.
-    std::cout << "   " << std::left << std::setw(12) << "rounds"
-              << std::setw(16) << "measured (ms)" << std::setw(16)
-              << "predicted (ms)" << "\n";
+    std::cout << "2. Cost of a dependent accesses (the recursive baseline's shape)\n\n";
+    std::cout << "   " << std::left << std::setw(10) << "a" << std::setw(18)
+              << "measured (ms)" << "predicted a*(read+write)\n";
     printRule();
-    for (int k = 1; k <= 4; ++k) {
+    for (int a = 1; a <= 4; ++a) {
         auto t0 = Clock::now();
         for (int i = 0; i < 100; ++i) {
-            // k sequential request-response pairs, as a k-round scheme would.
-            for (int r = 0; r < k; ++r) {
+            for (int r = 0; r < a; ++r) {
                 Leaf leaf = static_cast<Leaf>((i * 7 + r) % 256);
                 auto slots = store.readPath(leaf);
                 store.writePath(leaf, slots);
             }
         }
         double per_op = msBetween(t0, Clock::now()) / 100.0;
-        std::cout << "   " << std::left << std::setw(12) << k << std::setw(16)
-                  << std::fixed << std::setprecision(3) << per_op
-                  << std::setw(16) << (read_ms + write_ms) * k << "\n";
+        std::cout << "   " << std::left << std::setw(10) << a << std::fixed
+                  << std::setprecision(3) << std::setw(18) << per_op
+                  << (read_ms + write_ms) * a << "\n";
     }
-    std::cout << "\n   Cost grows linearly in the number of sequential rounds,\n"
-              << "   which is the entire basis of the single-round-trip argument.\n\n";
+    std::cout << "\n";
 
     // ---------------------------------------------------------------------
-    // 4. Combining measured cost with measured wide-area round trips
+    // 3. Measured cloud round trips
     // ---------------------------------------------------------------------
-    std::cout << "4. End-to-end latency with measured cloud round trips\n\n";
-    std::cout << "   " << std::left << std::setw(44) << "endpoint"
-              << std::setw(14) << "RTT (ms)" << std::setw(14)
-              << "Vault (ms)" << std::setw(14) << "recursive (ms)" << "\n";
-    printRule();
-
+    std::cout << "3. Cloud-storage round-trip times (median of 25 warm-TLS probes)\n\n";
+    std::vector<double> rtts;
+    if (!probe_cloud) {
+        std::cout << "   Skipped. Re-run as e2e.exe [host] [port] --rtt to probe the\n"
+                  << "   four live endpoints; without it the table below uses the\n"
+                  << "   RTTs printed in the paper and says so per row.\n\n";
+    }
     for (const auto& ep : kEndpoints) {
-        // Vault: one round trip. Recursive Path ORAM: four sequential ones,
-        // each paying the round-trip time; its per-round payload is smaller,
-        // so its transfer term is lower, which we approximate by scaling the
-        // measured transfer cost by the ratio of the two bandwidth models
-        // (600 KB against 248 KB over four rounds, i.e. ~0.6x per round).
-        double vault = ep.rtt_ms + non_network;
-        double recursive = 4 * ep.rtt_ms + non_network * 4 * 0.6;
-        std::cout << "   " << std::left << std::setw(44) << ep.label
-                  << std::setw(14) << std::fixed << std::setprecision(1)
-                  << ep.rtt_ms << std::setw(14) << vault << std::setw(14)
-                  << recursive << "\n";
+        std::string note = "paper value (not re-measured)";
+        double rtt = -1.0;
+        if (probe_cloud) rtt = measureRtt(ep.host, 25, note);
+        rtts.push_back(rtt);
+        std::cout << "   " << std::left << std::setw(36) << ep.label;
+        if (rtt > 0)
+            std::cout << std::fixed << std::setprecision(1) << std::setw(10) << rtt
+                      << " ms  (" << note << ")\n";
+        else
+            std::cout << "unreachable (" << note << ")\n";
     }
+    std::cout << "\n";
 
-    std::cout << "\n   Recursive figures use four sequential rounds, the count\n"
-              << "   implied by the three-level position map of Section 6.2.1 at\n"
-              << "   N = 2^30 with 1 KB blocks. The 200 ms interactivity threshold\n"
-              << "   is crossed by the recursive design at every endpoint tested.\n"
-              << "   Vault stays under it wherever the round trip itself does\n"
-              << "   (the three nearer endpoints); even at the most distant one,\n"
-              << "   where a round trip alone already exceeds 200 ms, Vault's\n"
-              << "   single round trip is 4x below recursive Path ORAM.\n\n";
-
+    // ---------------------------------------------------------------------
+    // 4. Network-only terms: (2a-1)*r and 2a*r
+    // ---------------------------------------------------------------------
+    std::cout << "4. Network-only latency: read-visible (2a-1)*r, durable 2a*r\n";
+    std::cout << "   Vault hot: a = 1 (navigation amortised separately); recursive\n";
+    std::cout << "   Path ORAM at the four-tree capacity point: a = 4.\n\n";
+    std::cout << "   " << std::left << std::setw(36) << "endpoint" << std::setw(10)
+              << "r" << std::setw(12) << "V-read" << std::setw(12) << "V-durable"
+              << std::setw(12) << "P-read" << "P-durable\n";
+    printRule();
+    const double paper_rtts[] = {34.1, 56.5, 109.4, 274.9};
+    for (std::size_t i = 0; i < 4; ++i) {
+        double r = rtts[i] > 0 ? rtts[i] : paper_rtts[i];
+        std::cout << "   " << std::left << std::setw(36) << kEndpoints[i].label
+                  << std::fixed << std::setprecision(1) << std::setw(10) << r
+                  << std::setw(12) << r << std::setw(12) << 2 * r << std::setw(12)
+                  << 7 * r << 8 * r;
+        if (rtts[i] <= 0) std::cout << "   [paper RTT]";
+        std::cout << "\n";
+    }
+    std::cout << "\n   Local work and bandwidth-dependent transmission must be added\n"
+              << "   for a deployment-specific total; the table is network-only.\n\n";
     return 0;
 }

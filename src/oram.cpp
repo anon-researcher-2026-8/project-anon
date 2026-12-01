@@ -20,6 +20,14 @@ OramTree::OramTree(std::size_t levels) : PathStore(levels) {
     nodes_.resize((std::size_t{1} << levels) - 1);
 }
 
+void OramTree::initializeTree(const std::function<Slot(Leaf)>& makeDummy) {
+    // Every slot of the freshly allocated tree receives its own freshly
+    // encrypted dummy, so the initial server state is already a full tree of
+    // uniform ciphertexts rather than a tree of recognisable empty slots.
+    for (Bucket& bucket : nodes_)
+        for (Slot& slot : bucket.slots) slot = makeDummy(randomLeaf());
+}
+
 std::size_t OramTree::pathNode(Leaf leaf, std::size_t level) const {
     // Nodes are indexed level by level: level `i` occupies indices
     // [2^i - 1, 2^(i+1) - 1). Walking from the leaf upward, the offset within
@@ -46,9 +54,8 @@ std::vector<Slot> OramTree::readPath(Leaf leaf) {
             out.push_back(nodes_[node].slots[s]);
 
     bytes_read_ += out.size() * kSlotBytes;
-    // No round trip is charged here: the read and the write-back that follows
-    // it are the two halves of a single client-server round trip (the paper's
-    // two-message scheme), which writePath accounts for.
+    // No access is charged here: the read and the write-back that follows it
+    // are the two halves of one ORAM access, which writePath accounts for.
     return out;
 }
 
@@ -63,7 +70,7 @@ void OramTree::writePath(Leaf leaf, const std::vector<Slot>& slots) {
             nodes_[node].slots[s] = slots[k++];
 
     bytes_written_ += slots.size() * kSlotBytes;
-    // One access = one path read plus one path write = one round trip.
+    // One ORAM access = one path read plus one path write to that same path.
     ++round_trips_;
 }
 

@@ -56,6 +56,17 @@ public:
         WSACleanup();
     }
 
+    void initializeTree(const std::function<Slot(Leaf)>& makeDummy) override {
+        // One write per leaf path covers every bucket of the tree, so the
+        // freshly allocated store starts out as uniform ciphertext. This runs
+        // once, before the experiment resets its accounting.
+        std::vector<Slot> slots(levels_ * kSlotsPerBucket);
+        for (Leaf leaf = 0; leaf < num_leaves_; ++leaf) {
+            for (Slot& s : slots) s = makeDummy(randomLeaf());
+            writePath(leaf, slots);
+        }
+    }
+
     std::vector<Slot> readPath(Leaf leaf) override {
         const std::string key = "/object/path/" + std::to_string(leaf);
         Response resp = sendRequest("GET", key, nullptr, 0);
@@ -98,6 +109,15 @@ public:
 
     // Clears the remote store between experiment phases.
     void clear() { sendRequest("DELETE", "/object/all", nullptr, 0); }
+
+    // Resets byte, access and timing accounting, so that the tree
+    // initialization above is not mixed into the measured phase.
+    void resetAccounting() {
+        resetCounters();
+        read_client_ms_ = 0.0;
+        write_client_ms_ = 0.0;
+        server_ms_ = 0.0;
+    }
 
 private:
     struct Response {

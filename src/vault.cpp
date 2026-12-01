@@ -1,9 +1,9 @@
-﻿// Vault -- client implementation: Algorithm 1 (one round-trip access), the
-// Path ORAM eviction rule adopted unchanged, and the six commands.
+﻿// Vault -- client implementation: Algorithm 1 (one ORAM access), the Path
+// ORAM eviction rule adopted unchanged, and the six commands.
 //
 // Notation follows the paper. `fname` is a block's absolute path and doubles as
-// its server-side key; `name` is the short alias that indexes the entry inside
-// the cached working-directory metadata block.
+// its server-side key; `name` is the short handle that indexes the entry inside
+// the loaded working-directory block.
 
 #include "vault.h"
 
@@ -39,15 +39,6 @@ Block deserializeBlock(const Bytes& plain) {
     for (int i = 7; i >= 0; --i)
         b.leaf = (b.leaf << 8) | plain[kLeafFieldOffset + static_cast<std::size_t>(i)];
     return b;
-}
-
-// The leaf field occupies 8 bytes; we read the low 64 bits back as above.
-std::uint32_t freshCounter() {
-    unsigned char buf[4];
-    randomBytes(buf, 4);
-    std::uint32_t v = 0;
-    for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(buf[i]) << (8 * i);
-    return v & kCounterMask;  // 31 bits, as in Section 3.2
 }
 
 // Builds the absolute path of a child of `parent`.
@@ -92,10 +83,10 @@ std::vector<DirEntry> decodeDirectory(const Block& dir) {
                  (static_cast<std::uint32_t>(p[1]) << 8) |
                  (static_cast<std::uint32_t>(p[2]) << 16) |
                  (static_cast<std::uint32_t>(p[3]) << 24);
-        e.count = static_cast<std::uint32_t>(p[4]) |
-                  (static_cast<std::uint32_t>(p[5]) << 8) |
-                  (static_cast<std::uint32_t>(p[6]) << 16) |
-                  (static_cast<std::uint32_t>(p[7]) << 24);
+        e.count = 0;
+        for (int b = 0; b < 8; ++b)
+            e.count |= static_cast<std::uint64_t>(p[4 + static_cast<std::size_t>(b)])
+                       << (8 * b);  // little-endian, as encodeDirectory writes it
         // An unused slot is all zeros: no name and no counter.
         if (e.name != 0 || e.count != 0) out.push_back(e);
     }
@@ -107,10 +98,10 @@ void encodeDirectory(Block& dir, const std::vector<DirEntry>& entries) {
     for (std::size_t i = 0; i < entries.size() && i < kDirFanout; ++i) {
         unsigned char* p = dir.value.data() + i * kEntrySize;
         const DirEntry& e = entries[i];
-        for (int b = 0; b < 4; ++b) {
+        for (int b = 0; b < 4; ++b)
             p[b] = static_cast<unsigned char>((e.name >> (8 * b)) & 0xff);
+        for (int b = 0; b < 8; ++b)
             p[4 + b] = static_cast<unsigned char>((e.count >> (8 * b)) & 0xff);
-        }
     }
 }
 
@@ -119,6 +110,11 @@ void encodeDirectory(Block& dir, const std::vector<DirEntry>& entries) {
 // ---------------------------------------------------------------------------
 
 Client::Client(PathStore& store, const Key& key) : store_(store), key_(key) {
+    // Section 3: the tree is pre-allocated at its full capacity and every slot
+    // starts life as a freshly encrypted dummy, so the initial server view is
+    // already uniform ciphertext.
+    store_.initializeTree([this](Leaf leaf) { return encryptDummy(leaf); });
+
     // The root directory is created at initialization and permanently cached
     // (Section 3.3). It is never uploaded or evicted, so it exists purely as
     // client state -- its counters never need to be recovered from the server.
@@ -130,18 +126,21 @@ Client::Client(PathStore& store, const Key& key) : store_(store), key_(key) {
     cwd_path_ = "/";
 }
 
-Leaf Client::computeLeaf(const std::string& fname, std::uint32_t counter) const {
+// The identifier is the low log2(N) bits of hash(K || fname || c): N is a power
+// of two, so truncation to the low-order bits is unbiased. c is serialised as
+// eight bytes, so the 63-bit counter enters the hash input without truncation.
+Leaf Client::computeLeaf(const std::string& fname, Counter counter) const {
     Bytes msg;
-    msg.reserve(key_.size() + fname.size() + 4);
+    msg.reserve(key_.size() + fname.size() + 8);
     msg.insert(msg.end(), key_.begin(), key_.end());
     msg.insert(msg.end(), fname.begin(), fname.end());
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
         msg.push_back(static_cast<unsigned char>((counter >> (8 * i)) & 0xff));
 
     Bytes digest = blake2b(msg);
     Leaf leaf = 0;
     for (int i = 0; i < 8; ++i) leaf = (leaf << 8) | digest[static_cast<std::size_t>(i)];
-    return leaf % store_.numLeaves();
+    return leaf & static_cast<Leaf>(store_.numLeaves() - 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -153,13 +152,23 @@ Slot Client::encryptBlock(const Block& b) const {
     Slot s;
     auto nonce = randomNonce();
     std::memcpy(s.bytes.data(), nonce.data(), kNonceSize);
-    // AES-128 key: the first 16 bytes of K. A fresh nonce per write-back is
-    // what makes ciphertext replacement statistical rather than computational.
+    // AES-128-CTR with key material derived from K and a fresh nonce per
+    // write-back, which is what makes ciphertext replacement statistical
+    // rather than computational (assumption A2).
     unsigned char aes_key[16];
     std::memcpy(aes_key, key_.data(), 16);
     aes128Ctr(aes_key, nonce.data(), plain.data(),
               s.bytes.data() + kNonceSize, plain.size());
     return s;
+}
+
+Slot Client::encryptDummy(Leaf leaf) const {
+    Block dummy;
+    dummy.dummy = true;
+    dummy.fname.clear();
+    dummy.value.fill(0);
+    dummy.leaf = leaf;
+    return encryptBlock(dummy);
 }
 
 bool Client::decryptSlot(const Slot& s, Block& out) const {
@@ -181,11 +190,22 @@ bool Client::decryptSlot(const Slot& s, Block& out) const {
 void Client::readPathIntoStash(Leaf leaf) {
     auto slots = store_.readPath(leaf);
     for (const Slot& s : slots) {
-        if (s.isEmpty()) continue;  // never written by any client
+        if (s.isEmpty()) continue;  // tolerated for a store that was not initialised
         Block b;
         decryptSlot(s, b);
         if (b.dummy) continue;  // padding, nothing to keep
-        stash_.push_back(std::move(b));
+        // The correctness invariant holds a block in a single copy: it is in
+        // the stash or on its leaf path. If a copy is already resident, the
+        // resident one is newer (a path copy dates from before the last
+        // remap), so an incoming duplicate is dropped rather than kept.
+        bool already_resident = false;
+        for (const Block& held : stash_) {
+            if (!held.dummy && held.fname == b.fname) {
+                already_resident = true;
+                break;
+            }
+        }
+        if (!already_resident) stash_.push_back(std::move(b));
     }
 }
 
@@ -197,13 +217,10 @@ void Client::evictPath(Leaf accessed_leaf) {
     // Standard Path ORAM eviction, unchanged (Section 4.3): scan the path
     // leaf-to-root, and at each node fill empty slots with stash blocks whose
     // own leaf path passes through that node -- placing each block as deep as
-    // the intersection of the two paths allows.
+    // the intersection of the two paths allows. Blocks that no slot of that
+    // intersection can hold stay in the stash.
     for (std::size_t level = levels; level-- > 0;) {
         for (auto it = stash_.begin(); it != stash_.end();) {
-            // A block may go into any bucket its own leaf path shares with the
-            // accessed path, i.e. any level at or above the deepest shared
-            // one. Scanning from the leaf upward therefore places each block
-            // as deep as it can go.
             std::size_t target = store_.deepestSharedLevel(accessed_leaf, it->leaf);
             if (target < level) {
                 ++it;
@@ -229,17 +246,60 @@ void Client::evictPath(Leaf accessed_leaf) {
 
     // Every slot that received no block is overwritten with a freshly
     // re-encrypted dummy, so the server sees a full path of uniform slots.
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-        if (filled[i]) continue;
-        Block dummy;
-        dummy.dummy = true;
-        dummy.fname.clear();
-        dummy.value.fill(0);
-        dummy.leaf = store_.randomLeaf();
-        slots[i] = encryptBlock(dummy);
-    }
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        if (!filled[i]) slots[i] = encryptDummy(store_.randomLeaf());
 
     store_.writePath(accessed_leaf, slots);
+}
+
+// ---------------------------------------------------------------------------
+// Entry allocation above the high-water mark
+// ---------------------------------------------------------------------------
+
+int Client::findEntry(const std::vector<DirEntry>& entries,
+                      const std::string& short_name) {
+    for (std::size_t i = 0; i < entries.size(); ++i)
+        if (decodeName(entries[i].name) == short_name.substr(0, 4))
+            return static_cast<int>(i);
+    return -1;
+}
+
+bool Client::allocateEntry(std::vector<DirEntry>& entries,
+                           const std::string& short_name, bool is_directory,
+                           int& slot) {
+    if (c_max_ >= kCounterMask) {
+        last_error_ = "counter space exhausted (assumption A3)";
+        return false;
+    }
+    // A new or recycled entry receives c_max + 1 and advances the mark, which
+    // therefore stays above every value ever used, including those of a
+    // deleted name whose slot is now recycled for another name.
+    DirEntry e;
+    e.name = encodeName(short_name, is_directory);
+    e.count = 0;
+    e.setCounter(c_max_ + 1);
+    c_max_ += 1;
+
+    if (entries.size() >= kDirFanout) {
+        int recyclable = -1;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].isDeleted()) {
+                recyclable = static_cast<int>(i);
+                break;
+            }
+        }
+        if (recyclable < 0) {
+            last_error_ = "directory holds F=" + std::to_string(kDirFanout) +
+                          " live entries; overflow goes into subdirectories";
+            return false;
+        }
+        slot = recyclable;
+        entries[static_cast<std::size_t>(recyclable)] = e;
+    } else {
+        entries.push_back(e);
+        slot = static_cast<int>(entries.size()) - 1;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,37 +307,54 @@ void Client::evictPath(Leaf accessed_leaf) {
 // ---------------------------------------------------------------------------
 
 bool Client::access(const std::string& fname, const std::string& short_name,
-                    Mode mode, const Bytes* data, Bytes* out, Block* fetched) {
-    // Line 1: the counter comes from the cached working-directory metadata.
-    // `entries` lives for the whole call, so `entry` stays valid through the
+                    bool is_directory, Mode mode, const Bytes* data, Bytes* out,
+                    Block* fetched) {
+    // Lines 1-4: the counter comes from the loaded working-directory block.
+    // `entries` lives for the whole call, so `slot` stays valid through the
     // write-back at the end.
     std::vector<DirEntry> entries = decodeDirectory(cwd_dir_);
-    int slot = -1;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (decodeName(entries[i].name) == short_name.substr(0, 4)) {
-            slot = static_cast<int>(i);
-            break;
+    int slot = findEntry(entries, short_name);
+
+    Counter c = 0;
+    if (mode == Mode::Write && slot < 0) {
+        // Creation or slot recycling: allocate above the high-water mark.
+        if (!allocateEntry(entries, short_name, is_directory, slot)) return false;
+        c = entries[static_cast<std::size_t>(slot)].counter();
+    } else if (mode == Mode::Write &&
+               entries[static_cast<std::size_t>(slot)].isDeleted()) {
+        // Revival of a retained name: advance the retained counter *before*
+        // the first access, so the revived block never reuses the leaf
+        // identifier that the deletion itself was served from.
+        DirEntry& entry = entries[static_cast<std::size_t>(slot)];
+        c = entry.counter() + 1;
+        if (c > kCounterMask) {
+            last_error_ = "counter space exhausted (assumption A3)";
+            return false;
         }
-    }
-    if (slot < 0) {
-        last_error_ = "no entry for '" + short_name + "'";
-        return false;
-    }
-    DirEntry& entry = entries[static_cast<std::size_t>(slot)];
-    if (entry.isDeleted() && mode != Mode::Write) {
-        last_error_ = "'" + short_name + "' is deleted";
-        return false;
+        c_max_ = std::max(c_max_, c);
+        entry.setCounter(c);
+        entry.setDeleted(false);
+    } else {
+        if (slot < 0) {
+            last_error_ = "no entry for '" + short_name + "'";
+            return false;
+        }
+        DirEntry& entry = entries[static_cast<std::size_t>(slot)];
+        if (entry.isDeleted()) {
+            last_error_ = "'" + short_name + "' is deleted";
+            return false;
+        }
+        c = entry.counter();
     }
 
-    std::uint32_t c = entry.counter();
-
-    // Line 2: the old leaf is a deterministic function of (K, fname, c).
+    // Line 5: the old leaf identifier is a deterministic function of
+    // (K, fname, c), and it selects the path this access reads and writes.
     Leaf leaf_old = computeLeaf(fname, c);
 
-    // Line 3: one path read, one round trip, decrypted into the stash.
+    // Line 6: one path read, decrypted into the stash.
     readPathIntoStash(leaf_old);
 
-    // Line 4: locate the block, or create it on a write to a fresh name.
+    // Line 7: locate the block, or create it on a write to a fresh name.
     Block* target = nullptr;
     for (Block& b : stash_) {
         if (!b.dummy && b.fname == fname) {
@@ -299,7 +376,7 @@ bool Client::access(const std::string& fname, const std::string& short_name,
         target = &stash_.back();
     }
 
-    // Line 5: read or write the payload inside the stash.
+    // Line 8: read or write the payload inside the stash.
     if (mode == Mode::Read) {
         if (out) out->assign(target->value.begin(), target->value.end());
     } else if (mode == Mode::Write) {
@@ -314,32 +391,42 @@ bool Client::access(const std::string& fname, const std::string& short_name,
     }
 
     if (mode == Mode::Drop) {
-        // delete: the remap of lines 6-7 is omitted and the block is dropped,
-        // so the eviction refills its slot with a fresh dummy. The counter is
-        // deliberately left untouched (Section 4.4).
+        // Delete: the remap is omitted and the block is dropped, so eviction
+        // refills its slot with a fresh dummy. The entry and its counter are
+        // retained for revival or recycling, and the high-water mark is not
+        // advanced by a deletion.
         for (auto it = stash_.begin(); it != stash_.end(); ++it) {
             if (&(*it) == target) {
                 stash_.erase(it);
                 break;
             }
         }
-        entry.setDeleted(true);
+        entries[static_cast<std::size_t>(slot)].setDeleted(true);
     } else {
-        // Lines 6-7: advance the counter and remap the block to the new leaf.
-        c = (c + 1) & kCounterMask;
+        // Read/write: advance the counter locally and set the block's new leaf
+        // identifier. The new identifier fixes where the block may later be
+        // evicted; it selects no path for this access, which reads and writes
+        // back leaf_old only.
+        if (c >= kCounterMask) {
+            last_error_ = "counter space exhausted (assumption A3)";
+            return false;
+        }
+        c = c + 1;
         target->leaf = computeLeaf(fname, c);
         if (fetched) *fetched = *target;
     }
 
-    // Line 8: one path write, same round trip.
+    // One write-back of that same path, evicting each block as far down the
+    // accessed path as the placement rule allows.
     evictPath(leaf_old);
 
-    // Line 9: the counter is updated in the locally cached metadata only. The
-    // server never sees a directory entry, only encrypted blocks.
-    if (mode == Mode::Drop) {
-        entry.setDeleted(true);
-    } else {
+    // The counter lives in the loaded directory block only. The server never
+    // sees a directory entry, only encrypted blocks.
+    if (mode != Mode::Drop) {
+        c_max_ = std::max(c_max_, c);
+        DirEntry& entry = entries[static_cast<std::size_t>(slot)];
         entry.setCounter(c);
+        entry.setDeleted(false);
     }
     encodeDirectory(cwd_dir_, entries);
 
@@ -354,109 +441,46 @@ bool Client::access(const std::string& fname, const std::string& short_name,
 // ---------------------------------------------------------------------------
 
 bool Client::put(const std::string& name, const Bytes& data) {
-    auto entries = decodeDirectory(cwd_dir_);
-    bool found = false;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (decodeName(entries[i].name) != name.substr(0, 4)) continue;
-        found = true;
-        if (entries[i].isDeleted()) {
-            // Reviving a deleted name: clear the flag and continue the very
-            // same counter, so the recreated file's leaf sequence can never
-            // coincide with its predecessor's.
-            entries[i].setDeleted(false);
-            encodeDirectory(cwd_dir_, entries);
-        }
-        break;
-    }
-    if (!found) {
-        // A new entry. If the directory is full, recycle a deleted slot: the
-        // name changes, so every oracle input changes and a fresh random
-        // counter is safe.
-        DirEntry e;
-        e.name = encodeName(name, false);
-        e.count = freshCounter();
-        if (entries.size() >= kDirFanout) {
-            int recyclable = -1;
-            for (std::size_t i = 0; i < entries.size(); ++i) {
-                if (entries[i].isDeleted()) {
-                    recyclable = static_cast<int>(i);
-                    break;
-                }
-            }
-            if (recyclable < 0) {
-                last_error_ = "directory full (F=" + std::to_string(kDirFanout) + ")";
-                return false;
-            }
-            entries[static_cast<std::size_t>(recyclable)] = e;
-        } else {
-            entries.push_back(e);
-        }
-        encodeDirectory(cwd_dir_, entries);
-    }
-    return access(childPath(cwd_path_, name), name, Mode::Write, &data, nullptr,
-                  nullptr);
+    return access(childPath(cwd_path_, name), name, false, Mode::Write, &data,
+                  nullptr, nullptr);
 }
 
 std::optional<Bytes> Client::get(const std::string& name) {
     Bytes out;
-    if (!access(childPath(cwd_path_, name), name, Mode::Read, nullptr, &out,
-                nullptr)) {
+    if (!access(childPath(cwd_path_, name), name, false, Mode::Read, nullptr,
+                &out, nullptr)) {
         return std::nullopt;
     }
     return out;
 }
 
 bool Client::del(const std::string& name) {
-    return access(childPath(cwd_path_, name), name, Mode::Drop, nullptr, nullptr,
-                  nullptr);
+    auto entries = decodeDirectory(cwd_dir_);
+    int slot = findEntry(entries, name);
+    if (slot >= 0 && entries[static_cast<std::size_t>(slot)].isDirectory()) {
+        // Emptiness cannot be decided without fetching the directory block,
+        // and recursive deletion of a nonempty directory is outside the
+        // six-command interface.
+        last_error_ = "delete covers secrets; recursive deletion of a "
+                      "directory is outside the interface";
+        return false;
+    }
+    return access(childPath(cwd_path_, name), name, false, Mode::Drop, nullptr,
+                  nullptr, nullptr);
 }
 
 bool Client::mkdir(const std::string& name) {
-    auto entries = decodeDirectory(cwd_dir_);
-    bool found = false;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (decodeName(entries[i].name) == name.substr(0, 4)) {
-            found = true;
-            if (entries[i].isDeleted()) {
-                entries[i].setDeleted(false);
-                encodeDirectory(cwd_dir_, entries);
-            }
-            break;
-        }
-    }
-    if (!found) {
-        DirEntry e;
-        e.name = encodeName(name, true);
-        e.count = freshCounter();
-        if (entries.size() >= kDirFanout) {
-            int recyclable = -1;
-            for (std::size_t i = 0; i < entries.size(); ++i) {
-                if (entries[i].isDeleted()) {
-                    recyclable = static_cast<int>(i);
-                    break;
-                }
-            }
-            if (recyclable < 0) {
-                last_error_ = "directory full (F=" + std::to_string(kDirFanout) + ")";
-                return false;
-            }
-            entries[static_cast<std::size_t>(recyclable)] = e;
-        } else {
-            entries.push_back(e);
-        }
-        encodeDirectory(cwd_dir_, entries);
-    }
     // A directory is stored as one block of the same size; its payload is an
     // empty entry list.
     Bytes empty_dir(kBlockSize, 0);
-    return access(childPath(cwd_path_, name), name, Mode::Write, &empty_dir,
-                  nullptr, nullptr);
+    return access(childPath(cwd_path_, name), name, true, Mode::Write,
+                  &empty_dir, nullptr, nullptr);
 }
 
 std::vector<std::string> Client::ls() const {
     std::vector<std::string> out;
     for (const DirEntry& e : decodeDirectory(cwd_dir_)) {
-        if (e.isDeleted()) continue;  // Section 4.4: ls skips deleted entries
+        if (e.isDeleted()) continue;  // Section 6: ls skips deleted entries
         std::string n = decodeName(e.name);
         if (n.empty()) continue;
         out.push_back(e.isDirectory() ? n + "/" : n);
@@ -466,27 +490,21 @@ std::vector<std::string> Client::ls() const {
 
 bool Client::cd(const std::string& name) {
     auto entries = decodeDirectory(cwd_dir_);
-    int slot = -1;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (decodeName(entries[i].name) == name.substr(0, 4)) {
-            slot = static_cast<int>(i);
-            break;
-        }
-    }
+    int slot = findEntry(entries, name);
     if (slot < 0 || entries[static_cast<std::size_t>(slot)].isDeleted() ||
         !entries[static_cast<std::size_t>(slot)].isDirectory()) {
         last_error_ = "'" + name + "' is not a directory here";
         return false;
     }
 
-    std::uint32_t c = entries[static_cast<std::size_t>(slot)].counter();
+    Counter c = entries[static_cast<std::size_t>(slot)].counter();
     std::string fname = childPath(cwd_path_, name);
     Leaf leaf_old = computeLeaf(fname, c);
 
     readPathIntoStash(leaf_old);
 
     // Take a copy: the block itself stays in the stash and is written back by
-    // the eviction, while the copy becomes the new working-directory context.
+    // the eviction, while the copy becomes the newly loaded position map.
     Block* target = nullptr;
     for (Block& b : stash_) {
         if (!b.dummy && b.fname == fname) {
@@ -500,13 +518,21 @@ bool Client::cd(const std::string& name) {
     }
     Block new_cwd = *target;
 
-    // Remap, as in any other access.
-    c = (c + 1) & kCounterMask;
+    // Advance and remap, as in any other non-delete access: the outgoing
+    // directory's entry is the only place this counter lives.
+    if (c >= kCounterMask) {
+        last_error_ = "counter space exhausted (assumption A3)";
+        return false;
+    }
+    c = c + 1;
     target->leaf = computeLeaf(fname, c);
+    c_max_ = std::max(c_max_, c);
 
-    // Update the parent's counter for this entry, then hand the parent block
-    // to the stash for opportunistic eviction (Section 3.3). The root is the
-    // exception: it is permanently cached and never evicted.
+    // Update the parent's counter for this entry, then release the parent
+    // block to the stash for opportunistic eviction, which sends nothing: the
+    // block stays encrypted in client memory until the next access rewrites
+    // the path that holds it. The root is the exception: it is permanently
+    // cached and never evicted.
     entries[static_cast<std::size_t>(slot)].setCounter(c);
     encodeDirectory(cwd_dir_, entries);
 
@@ -529,8 +555,8 @@ bool Client::cd(const std::string& name) {
 
 void Client::cdRoot() {
     if (cwd_path_ == "/") return;
-    // The old working-directory block re-enters the stash and is written back
-    // by the next eviction.
+    // The outgoing working-directory block re-enters the stash and is written
+    // back by the next eviction.
     stash_.push_back(cwd_dir_);
     cwd_dir_ = root_dir_;
     cwd_path_ = "/";
@@ -545,7 +571,7 @@ bool Client::cdPath(const std::string& absolute) {
     if (absolute == "/") return true;
 
     // Navigation starts from the root and descends one level at a time, so
-    // reaching depth d costs d round trips (Section 4.2).
+    // reaching depth d costs d ORAM accesses (Section 4.2).
     std::size_t pos = 1;
     while (pos < absolute.size()) {
         std::size_t next = absolute.find('/', pos);
@@ -557,6 +583,23 @@ bool Client::cdPath(const std::string& absolute) {
         pos = next + 1;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Entry inspection for tests
+// ---------------------------------------------------------------------------
+
+std::optional<Counter> Client::counterOf(const std::string& name) const {
+    auto entries = decodeDirectory(cwd_dir_);
+    int slot = findEntry(entries, name);
+    if (slot < 0) return std::nullopt;
+    return entries[static_cast<std::size_t>(slot)].counter();
+}
+
+bool Client::isDeleted(const std::string& name) const {
+    auto entries = decodeDirectory(cwd_dir_);
+    int slot = findEntry(entries, name);
+    return slot >= 0 && entries[static_cast<std::size_t>(slot)].isDeleted();
 }
 
 }  // namespace vault

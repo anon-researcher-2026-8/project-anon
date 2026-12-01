@@ -1,0 +1,165 @@
+Vault closed-form reproduction
+paper source: vault.tex
+
+Section 3.2  entry packing and fanout
+-------------------------------------
+  [ok ] entry size (bytes)                                   model=12             paper=12
+  [ok ] F = floor(s/12)                                      model=85             paper=85
+  [ok ] F entries occupy bytes                               model=1020           paper=1020
+
+Section 3.3 and 5.2  client storage
+-----------------------------------
+  [ok ] resident blocks 2+lambda                             model=130            paper=130
+  [ok ] recursive client blocks (stashes + top map)          model=513            paper=513
+  [ok ] flat map at N=2^30 (GiB)                             model=3.75           paper=3.75
+  [ok ] buckets on one Vault path at L=31                    model=31             paper=31
+  [ok ] buckets for a cold access at d=4                     model=155            paper=155
+
+Section 9.2  recursive Path ORAM structure at N=2^30, s=1 KiB
+-------------------------------------------------------------
+   level 0: blocks=1073741824 bits=30 height=31
+   level 1: blocks=3933121 bits=22 height=23
+   level 2: blocks=10573 bits=14 height=15
+   level 3: blocks=19 bits=5 height=6
+  [ok ] level 0 blocks                                       model=1073741824     paper=1073741824.0
+  [ok ] level 0 height                                       model=31             paper=31.0
+  [ok ] level 1 blocks                                       model=3933121        paper=3933121.0
+  [ok ] level 1 height                                       model=23             paper=23.0
+  [ok ] level 2 blocks                                       model=10573          paper=10573.0
+  [ok ] level 2 height                                       model=15             paper=15.0
+  [ok ] level 3 blocks                                       model=19             paper=19.0
+  [ok ] level 3 height                                       model=6              paper=6.0
+  [ok ] top-level map entries                                model=19             paper=19
+  [ok ] top-level map bits per entry                         model=5              paper=5
+  [ok ] top-level map bytes                                  model=12             paper=12.0
+  [ok ] Vault payload per ORAM access (KiB)                  model=248.0          paper=248
+  [ok ] recursive payload per operation (KiB)                model=600.0          paper=600
+  [ok ] recursive operation, no root cache (KiB)             model=1200.0         paper=1200
+  [ok ] Vault physical per access (KiB)                      model=269.3125       paper=269.3
+  [ok ] recursive physical per operation (KiB)               model=651.5625       paper=651.6
+
+Section 9.2/9.4  savings against matched and unmatched root caches
+------------------------------------------------------------------
+  [ok ] matched-cache saving, low end (%)                    model=38.0           paper=38
+  [ok ] matched-cache saving, high end (%)                   model=58.6667        paper=58.6667
+  [ok ] no-cache saving, low end (%)                         model=69.0           paper=69
+  [ok ] no-cache saving, high end (%)                        model=79.3333        paper=79.3333
+
+Section 9.4  directory-session cost table
+-----------------------------------------
+  [ok ] cold d=0 accesses                                    model=1              paper=1.0
+  [ok ] cold d=0 KiB                                         model=248            paper=248.0
+  [ok ] cold d=1 accesses                                    model=2              paper=2.0
+  [ok ] cold d=1 KiB                                         model=496            paper=496.0
+  [ok ] cold d=2 accesses                                    model=3              paper=3.0
+  [ok ] cold d=2 KiB                                         model=744            paper=744.0
+  [ok ] cold d=3 accesses                                    model=4              paper=4.0
+  [ok ] cold d=3 KiB                                         model=992            paper=992.0
+  [ok ] cold d=4 accesses                                    model=5              paper=5.0
+  [ok ] cold d=4 KiB                                         model=1240           paper=1240.0
+  [ok ] cold d=5 accesses                                    model=6              paper=6.0
+  [ok ] cold d=5 KiB                                         model=1488           paper=1488.0
+  [ok ] hot m=10 accesses                                    model=1.4            paper=1.4
+  [ok ] hot m=10 KiB                                         model=347.2          paper=347.2
+  [ok ] hot m=100 accesses                                   model=1.04           paper=1.04
+  [ok ] hot m=100 KiB                                        model=257.92         paper=257.9
+  [ok ] switch-every-access accesses                         model=5              paper=5.0
+  [ok ] switch-every-access KiB                              model=1240           paper=1240.0
+  [ok ] third access to one directory (accesses)             model=2.3333         paper=2.3
+  [ok ] third access to one directory (KiB)                  model=578.6667       paper=579
+
+Figure 2  payload per operation against block size at 1 TiB
+-----------------------------------------------------------
+   s=    256  N=2^32  heights=[33, 27, 21, 15, 7]
+  [ok ] s=256 hot (KiB)                                      model=66.0           paper=66.0
+  [ok ] s=256 hotlo (KiB)                                    model=66.0           paper=66.0
+  [ok ] s=256 hothi (KiB)                                    model=99.0           paper=99.0
+  [ok ] s=256 cached (KiB)                                   model=206.0          paper=206.0
+  [ok ] s=256 nocache (KiB)                                  model=412.0          paper=412.0
+  [ok ] s=256 cold (KiB)                                     model=330.0          paper=330.0
+   s=   1024  N=2^30  heights=[31, 23, 15, 6]
+  [ok ] s=1024 hot (KiB)                                     model=248.0          paper=248.0
+  [ok ] s=1024 hotlo (KiB)                                   model=248.0          paper=248.0
+  [ok ] s=1024 hothi (KiB)                                   model=372.0          paper=372.0
+  [ok ] s=1024 cached (KiB)                                  model=600.0          paper=600.0
+  [ok ] s=1024 nocache (KiB)                                 model=1200.0         paper=1200.0
+  [ok ] s=1024 cold (KiB)                                    model=1240.0         paper=1240.0
+   s=   4096  N=2^28  heights=[29, 19, 8]
+  [ok ] s=4096 hot (KiB)                                     model=928.0          paper=928.0
+  [ok ] s=4096 hotlo (KiB)                                   model=928.0          paper=928.0
+  [ok ] s=4096 hothi (KiB)                                   model=1392.0         paper=1392.0
+  [ok ] s=4096 cached (KiB)                                  model=1792.0         paper=1792.0
+  [ok ] s=4096 nocache (KiB)                                 model=3584.0         paper=3584.0
+  [ok ] s=4096 cold (KiB)                                    model=4640.0         paper=4640.0
+   s=  16384  N=2^26  heights=[27, 15, 2]
+  [ok ] s=16384 hot (KiB)                                    model=3456.0         paper=3456.0
+  [ok ] s=16384 hotlo (KiB)                                  model=3456.0         paper=3456.0
+  [ok ] s=16384 hothi (KiB)                                  model=5184.0         paper=5184.0
+  [ok ] s=16384 cached (KiB)                                 model=5632.0         paper=5632.0
+  [ok ] s=16384 nocache (KiB)                                model=11264.0        paper=11264.0
+  [ok ] s=16384 cold (KiB)                                   model=17280.0        paper=17280.0
+   s=  65536  N=2^24  heights=[25, 11]
+  [ok ] s=65536 hot (KiB)                                    model=12800.0        paper=12800.0
+  [ok ] s=65536 hotlo (KiB)                                  model=12800.0        paper=12800.0
+  [ok ] s=65536 hothi (KiB)                                  model=19200.0        paper=19200.0
+  [ok ] s=65536 cached (KiB)                                 model=18432.0        paper=18432.0
+  [ok ] s=65536 nocache (KiB)                                model=36864.0        paper=36864.0
+  [ok ] s=65536 cold (KiB)                                   model=64000.0        paper=64000.0
+   s= 262144  N=2^22  heights=[23, 7]
+  [ok ] s=262144 hot (KiB)                                   model=47104.0        paper=47104.0
+  [ok ] s=262144 hotlo (KiB)                                 model=47104.0        paper=47104.0
+  [ok ] s=262144 hothi (KiB)                                 model=70656.0        paper=70656.0
+  [ok ] s=262144 cached (KiB)                                model=61440.0        paper=61440.0
+  [ok ] s=262144 nocache (KiB)                               model=122880.0       paper=122880.0
+  [ok ] s=262144 cold (KiB)                                  model=235520.0       paper=235520.0
+   s=1048576  N=2^20  heights=[21, 3]
+  [ok ] s=1048576 hot (KiB)                                  model=172032.0       paper=172032.0
+  [ok ] s=1048576 hotlo (KiB)                                model=172032.0       paper=172032.0
+  [ok ] s=1048576 hothi (KiB)                                model=258048.0       paper=258048.0
+  [ok ] s=1048576 cached (KiB)                               model=196608.0       paper=196608.0
+  [ok ] s=1048576 nocache (KiB)                              model=393216.0       paper=393216.0
+  [ok ] s=1048576 cold (KiB)                                 model=860160.0       paper=860160.0
+
+Section 8.2  heat-aware placement under a Zipf law
+--------------------------------------------------
+  [ok ] 85^4                                                 model=52200625       paper=52200000.0
+  [ok ] 85^5                                                 model=4437053125     paper=4440000000.0
+  [ok ] theta=0.8 N=2^16 D                                   model=3              paper=3.0
+  [ok ] theta=0.8 N=2^16 E[d]                                model=2.2084         paper=2.21
+  [ok ] theta=0.8 N=2^16 a(1)                                model=3.2084         paper=3.21
+  [ok ] theta=0.8 N=2^16 a(10)                               model=1.2208         paper=1.22
+  [ok ] theta=0.8 N=2^30 D                                   model=5              paper=5.0
+  [ok ] theta=0.8 N=2^30 E[d]                                model=4.1423         paper=4.14
+  [ok ] theta=0.8 N=2^30 a(1)                                model=5.1423         paper=5.14
+  [ok ] theta=0.8 N=2^30 a(10)                               model=1.4142         paper=1.41
+  [ok ] theta=1.0 N=2^30 D                                   model=5              paper=5.0
+  [ok ] theta=1.0 N=2^30 E[d]                                model=2.8129         paper=2.81
+  [ok ] theta=1.0 N=2^30 a(1)                                model=3.8129         paper=3.81
+  [ok ] theta=1.0 N=2^30 a(10)                               model=1.2813         paper=1.28
+
+Section 9.5  network-only latency from measured RTTs
+----------------------------------------------------
+  [ok ] \midrule
+Aliyun HZ V-read                            model=34.1           paper=34.1
+  [ok ] \midrule
+Aliyun HZ V-durable                         model=68.2           paper=68.2
+  [ok ] \midrule
+Aliyun HZ P-read                            model=238.7          paper=238.7
+  [ok ] \midrule
+Aliyun HZ P-durable                         model=272.8          paper=272.8
+  [ok ] Tencent GZ V-read                                    model=56.5           paper=56.5
+  [ok ] Tencent GZ V-durable                                 model=113.0          paper=113.0
+  [ok ] Tencent GZ P-read                                    model=395.5          paper=395.5
+  [ok ] Tencent GZ P-durable                                 model=452.0          paper=452.0
+  [ok ] AWS Tokyo V-read                                     model=109.4          paper=109.4
+  [ok ] AWS Tokyo V-durable                                  model=218.8          paper=218.8
+  [ok ] AWS Tokyo P-read                                     model=765.8          paper=765.8
+  [ok ] AWS Tokyo P-durable                                  model=875.2          paper=875.2
+  [ok ] AWS us-east-1 V-read                                 model=274.9          paper=274.9
+  [ok ] AWS us-east-1 V-durable                              model=549.8          paper=549.8
+  [ok ] AWS us-east-1 P-read                                 model=1924.3         paper=1924.3
+  [ok ] AWS us-east-1 P-durable                              model=2199.2         paper=2199.2
+
+Summary
+-------
+  120 checks, 0 mismatches
